@@ -411,12 +411,11 @@ function GeoMascotAvatarInner(
             {/* Crisp subtle inner rim */}
             <path d={shape.path} fill="none" stroke={palette.rim} strokeWidth={1.6} />
 
-            {/* Expressive geometric eyes & mouth */}
-            <g
-              className="geo-mascot-eyes"
-              transform={`translate(${shape.face.x + gx} ${shape.face.y + gy}) scale(${finalScale})`}
-            >
-              <GeoEyes mood={mood} ink={faceInk} showMouth={showMouth} compact={compact} />
+            {/* Expressive geometric eyes & mouth (outer <g> handles SVG position so CSS blink never overrides translate) */}
+            <g transform={`translate(${shape.face.x + gx} ${shape.face.y + gy}) scale(${finalScale})`}>
+              <g className="geo-mascot-eyes">
+                <GeoEyes mood={mood} ink={faceInk} showMouth={showMouth} compact={compact} />
+              </g>
             </g>
           </g>
         </g>

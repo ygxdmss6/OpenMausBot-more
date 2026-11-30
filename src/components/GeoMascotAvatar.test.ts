@@ -46,6 +46,8 @@ describe("GeoMascotAvatar", () => {
     expect(idle).not.toContain('data-geo-working="true"');
     expect(idle).not.toContain("data-geo-motion-mode=");
     expect(idle).not.toContain("geo-mascot-halo");
+    // Blink CSS transform must sit on an inner group without an inline SVG transform attribute
+    expect(idle).toContain('<g class="geo-mascot-eyes">');
   });
 
   it("provides clear Simplified Chinese names for every geometric shape", () => {
