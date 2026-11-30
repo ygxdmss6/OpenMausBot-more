@@ -6,6 +6,7 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { useWelcomeViewer, WelcomeGate } from "@/components/onboarding/WelcomeGate";
 import { MausBotWelcome } from "@/components/MausBotWelcome";
 import { NewBotNameHost } from "@/components/NewBotName";
+import { QuickNewBotHost } from "@/components/QuickNewBotDialog";
 import { MemberApps } from "@/components/MemberApps";
 import { CloudTimeZoneSync } from "@/components/CloudTimeZone";
 import { cloudSignInDue, noEnginesDue, spotlightsQuiet, workedEarlier, type WelcomeViewer } from "@/lib/onboarding";
@@ -593,6 +594,7 @@ function Application() {
         <WelcomeGate viewer={viewer} />
         <MausBotWelcome viewer={viewer} />
         <NewBotNameHost />
+        <QuickNewBotHost />
         <CloudTimeZoneSync viewer={viewer} />
         <GuidedTour />
         <LiveCallHost />

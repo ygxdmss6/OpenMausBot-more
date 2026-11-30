@@ -2,50 +2,24 @@ import {
   forwardRef,
   memo,
   useEffect,
-  useImperativeHandle,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { cn } from "@/lib/cn";
 import { avatarMarks, type AvatarKind } from "@/lib/avatar-marks";
-import { CHROME_EYES, CHROME_GRADIENT, MAUS_COLORS, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
-import { CursorAvatar, type CursorAvatarHandle } from "./CursorAvatar";
-import { ACTIVE_STATES } from "./mascot-motion";
-import { MOTION_FACE, useBeatState } from "./mascot-beat";
-import { avatarCropRadius, botAvatarProfile, clampAvatarFocus, clampAvatarZoom, mascotBodyColorSchema, mascotFaceInk, mascotMaterialSchema, type BotAvatarCrop, type MascotFaceColor, type MascotMaterial } from "../../shared/bot-avatar";
-import { MASCOT_BODIES, botMascotBody } from "../../shared/mascot-bodies";
-import { isCarvedBody, type BotBodyId } from "../../shared/bot-body";
+import { MAUS_COLORS, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
+import type { CursorAvatarHandle } from "./CursorAvatar";
+import { avatarCropRadius, botAvatarProfile, clampAvatarFocus, clampAvatarZoom, mascotBodyColorSchema, mascotMaterialSchema, type BotAvatarCrop, type MascotFaceColor, type MascotMaterial } from "../../shared/bot-avatar";
+import { isCarvedBody, isObjectBody, type BotBodyId } from "../../shared/bot-body";
 import { engineBody } from "../../shared/object-bodies";
 import { useFestivalDress, wornBody } from "@/lib/festival-dress";
 import { t } from "@/lib/i18n";
 import { CarvedAvatar, vivid } from "./CarvedAvatar";
+import { GeoMascotAvatar } from "./GeoMascotAvatar";
 import { ObjectAvatar } from "./ObjectAvatar";
-import { steelBodyImage } from "@/lib/steel-body";
 
 export const EYE_SCALE = 1.12;
 export const MOUTH_WEIGHT = 11;
-
-const POINTER_GAZE = { forward: 1, authored: 0.25 };
-
-function mix(hex: string, toward: string, t: number): string {
-  const a = Number.parseInt(hex.slice(1), 16);
-  const b = Number.parseInt(toward.slice(1), 16);
-  const channel = (shift: number) => {
-    const va = (a >> shift) & 0xff;
-    const vb = (b >> shift) & 0xff;
-    return Math.round(va + (vb - va) * t);
-  };
-  return `#${[channel(16), channel(8), channel(0)]
-    .map((part) => part.toString(16).padStart(2, "0"))
-    .join("")}`;
-}
-
-const gradientFor = (color: MausColor, custom?: string): [string, string, string] => {
-  if (!custom && color === "chrome") return CHROME_GRADIENT;
-  const fill = custom ?? MAUS_COLORS[color] ?? MAUS_COLORS.green;
-  return [mix(fill, "#ffffff", 0.55), fill, mix(fill, "#000000", 0.42)];
-};
 
 /** A bot's own body colour when it picked one, else undefined. */
 const customFill = (value: unknown): string | undefined => mascotBodyColorSchema.safeParse(value).data;
@@ -115,7 +89,7 @@ function MausAvatarComponent(props: MausAvatarProps, ref: React.Ref<MausAvatarHa
       />
     );
   }
-  const definition = engineBody(bodyId);
+  const definition = isObjectBody(bodyId) ? engineBody(bodyId) : undefined;
   if (definition) {
     return (
       <ObjectAvatar
@@ -132,87 +106,28 @@ function MausAvatarComponent(props: MausAvatarProps, ref: React.Ref<MausAvatarHa
       />
     );
   }
-  return <GradientAvatar ref={ref} {...props} />;
-}
-
-function GradientAvatarComponent(
-  {
-    color,
-    state = "idle",
-    expression,
-    size = 44,
-    label,
-    motion = "none",
-    motionKey = 0,
-    turn,
-    gaze,
-    spring,
-    eyeScale,
-    showMouth,
-    mouthStroke,
-    forward = true,
-    lookAround,
-    trackPointer = true,
-    animated,
-    bodyId,
-    gradient,
-    faceColor,
-    bodyColor,
-    kind,
-  }: MausAvatarProps,
-  ref: React.Ref<MausAvatarHandle>,
-) {
-  const silhouette = MASCOT_BODIES[botMascotBody(bodyId)];
-  const custom = customFill(bodyColor);
-  const chrome = color === "chrome" && !custom;
-  const paint = custom ? gradientFor(color, custom) : gradient ?? gradientFor(color);
-  const faceInk = mascotFaceInk(faceColor);
-  const inner = useRef<CursorAvatarHandle>(null);
-  useImperativeHandle(ref, () => ({
-    blink: () => inner.current?.blink(),
-    spin: (durationMs?: number) => inner.current?.spin(durationMs),
-    setExpression: (index: number) => inner.current?.setExpression(index),
-  }));
-
-  const motionState = useBeatState(motion, motionKey, animated);
-  useEffect(() => {
-    if (motion === "none" || animated === false) return;
-    const beat = MOTION_FACE[motion];
-    if (beat?.blink) inner.current?.blink();
-    if (beat?.spin) inner.current?.spin(beat.spin);
-  }, [motion, motionKey, animated]);
-
-  const live = animated ?? (ACTIVE_STATES.has(state) || motionState !== null);
   return (
-    <span
-      {...avatarMarks(kind, "mascot")}
-      className="inline-flex shrink-0"
-    >
-      <CursorAvatar
-        ref={inner}
-        state={motionState ?? state}
-        expression={expression}
-        size={size}
-        silhouette={silhouette}
-        gradient={paint}
-        picture={chrome && !faceInk ? steelBodyImage(silhouette.id, size, globalThis.devicePixelRatio ?? 1) : null}
-        eyeColor={faceInk ?? (chrome ? CHROME_EYES : undefined)}
-        title={label ?? null}
-        lookAround={lookAround ?? (forward ? 0 : 1)}
-        gaze={gaze}
-        turn={turn}
-        spring={spring}
-        eyeScale={eyeScale}
-        showMouth={showMouth}
-        mouthStroke={mouthStroke}
-        resting={!live}
-        pointerGaze={trackPointer ? (forward ? POINTER_GAZE.forward : POINTER_GAZE.authored) : 0}
-      />
-    </span>
+    <GeoMascotAvatar
+      ref={ref}
+      color={color}
+      bodyId={bodyId}
+      bodyColor={props.bodyColor}
+      faceColor={props.faceColor}
+      material={props.material}
+      state={state}
+      size={size}
+      label={label}
+      motion={motion}
+      motionKey={motionKey}
+      gaze={gaze}
+      eyeScale={props.eyeScale}
+      showMouth={props.showMouth}
+      trackPointer={trackPointer}
+      animated={animated}
+      kind={kind}
+    />
   );
 }
-
-const GradientAvatar = forwardRef(GradientAvatarComponent);
 
 export const MausAvatar = memo(forwardRef(MausAvatarComponent));
 

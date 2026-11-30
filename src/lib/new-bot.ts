@@ -1,5 +1,7 @@
 import type { NewBotDefaults } from "../../shared/new-bot-defaults";
+import type { BotBodyId } from "../../shared/bot-body";
 import { api, type Action, type Bot, type ModelSelection } from "@/state/store";
+import type { MausColor } from "./mascot";
 import { teamChats } from "@/state/team-chats";
 import { currentTeamPeople, departmentOwner, type TeamPeople } from "@/state/team-people";
 import { openBot } from "@/state/thread-navigation";
@@ -51,22 +53,65 @@ let nameAsker: (() => Promise<string | null>) | null = null;
 /** Where New bot asks for the bot's name on a team (the dialog mounted with the app); null takes it away. */
 export function setNewBotNameAsker(ask: (() => Promise<string | null>) | null): void { nameAsker = ask; }
 
+export interface NewBotAppearanceChoice {
+  name?: string;
+  mascotBody?: BotBodyId;
+  color?: MausColor;
+  mascotBodyColor?: string | null;
+}
+
+let appearanceAsker: ((suggestedName?: string) => Promise<NewBotAppearanceChoice | null>) | null = null;
+/** Interactive quick creator for choosing name, geometric shape, and color before creating a bot. */
+export function setNewBotAppearanceAsker(
+  ask: ((suggestedName?: string) => Promise<NewBotAppearanceChoice | null>) | null,
+): void {
+  appearanceAsker = ask;
+}
+
 /** A team's User makes a bot of their own, which takes the server's own defaults: its department, whom it answers to
  * and what it may do are an admin's. A paired device may not read the host's New bot defaults: the host applies them to
  * an empty request. Auto on this computer needs the person's own OK, so a bot whose defaults ask for it starts on Ask.
  * `name`: the person's own choice, in place of a suggested one. */
-async function createNewBot(section: string | undefined, bots: readonly Bot[], team: TeamPeople | null, request: typeof api, name?: string) {
+async function createNewBot(
+  section: string | undefined,
+  bots: readonly Bot[],
+  team: TeamPeople | null,
+  request: typeof api,
+  name?: string,
+  appearance?: NewBotAppearanceChoice,
+) {
+  const chosenName = appearance?.name?.trim() || name;
+  const applyAppearancePatch = async (bot: Bot): Promise<Bot> => {
+    if (!appearance) return bot;
+    const patch: Record<string, unknown> = {};
+    if (appearance.mascotBody) patch.mascotBody = appearance.mascotBody;
+    if (appearance.color) patch.color = appearance.color;
+    if (appearance.mascotBodyColor !== undefined) patch.mascotBodyColor = appearance.mascotBodyColor;
+    if (Object.keys(patch).length === 0) return bot;
+    try {
+      const updated = await request<{ bot?: Bot }>(`/api/bots/${bot.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      return updated?.bot ? { ...bot, ...updated.bot } : { ...bot, ...patch } as Bot;
+    } catch {
+      return bot;
+    }
+  };
   if (team?.admin === false) {
-    const { bot, paused } = await request<{ bot: Bot; paused?: true }>("/api/bots", { method: "POST", body: JSON.stringify(name ? { name } : {}) });
-    return { bot, warnings: [] as string[], startsOnAsk: false, ...(paused ? { paused } : {}) };
+    const { bot, paused } = await request<{ bot: Bot; paused?: true }>("/api/bots", { method: "POST", body: JSON.stringify(chosenName ? { name: chosenName } : {}) });
+    return { bot: await applyAppearancePatch(bot), warnings: [] as string[], startsOnAsk: false, ...(paused ? { paused } : {}) };
   }
   if (typeof window !== "undefined" && window.ogb?.remoteClient?.active) {
-    const { bot, paused } = await request<{ bot: Bot; paused?: true }>("/api/bots", { method: "POST", body: JSON.stringify({ ...(section === undefined ? {} : { section }), ...(name ? { name } : {}) }) });
-    return { bot, warnings: [] as string[], startsOnAsk: false, ...(paused ? { paused } : {}) };
+    const { bot, paused } = await request<{ bot: Bot; paused?: true }>("/api/bots", { method: "POST", body: JSON.stringify({ ...(section === undefined ? {} : { section }), ...(chosenName ? { name: chosenName } : {}) }) });
+    return { bot: await applyAppearancePatch(bot), warnings: [] as string[], startsOnAsk: false, ...(paused ? { paused } : {}) };
   }
   const template = startingTemplate(await request<BotDefaultsAnswer>("/api/bot-defaults"), true);
-  template.profile.name = name ?? freeName(template.profile.name!, bots);
+  template.profile.name = chosenName ?? freeName(template.profile.name!, bots);
   if (section !== undefined) template.profile.section = section;
+  if (appearance?.mascotBody) template.profile.mascotBody = appearance.mascotBody;
+  if (appearance?.color) template.profile.color = appearance.color;
+  if (appearance?.mascotBodyColor !== undefined) template.profile.mascotBodyColor = appearance.mascotBodyColor;
   const draft = new BotCreationDraft(template, () => {}, request);
   const startsOnAsk = draft.bot.approvalMode === "auto" && draft.bot.computer === "local";
   if (startsOnAsk) draft.patch({ approvalMode: "ask" });
@@ -84,16 +129,24 @@ export async function makeNewBot(action: Extract<Action, { type: "newBot" }>, bo
   showThreads: boolean, request: typeof api = api): Promise<void> {
   const team = currentTeamPeople();
   let name: string | undefined;
+  let appearance: NewBotAppearanceChoice | undefined;
   if (team && nameAsker) {
     dispatch({ type: "botCreationPending", on: false });
     const asked = await nameAsker();
     if (asked === null) return;
     name = asked;
     dispatch({ type: "botCreationPending", on: true });
+  } else if (appearanceAsker) {
+    dispatch({ type: "botCreationPending", on: false });
+    const picked = await appearanceAsker();
+    if (picked === null) return;
+    appearance = picked;
+    name = picked.name;
+    dispatch({ type: "botCreationPending", on: true });
   }
   let made: Awaited<ReturnType<typeof createNewBot>>;
   try {
-    made = await createNewBot(action.section, bots, team, request, name);
+    made = await createNewBot(action.section, bots, team, request, name, appearance);
   } catch (cause) {
     if (isBotLimitRefusal(cause)) return;
     const message = t("newBot.failed", { error: cause instanceof Error ? cause.message : String(cause) });

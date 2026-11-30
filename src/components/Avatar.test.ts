@@ -10,7 +10,7 @@ import {
   type BotAvatarProps,
   type MausAvatarProps,
 } from "./Avatar";
-import { MASCOT_BODIES } from "../../shared/mascot-bodies";
+import { GEO_MASCOT_SHAPES } from "@/lib/geo-mascot";
 
 const render = (props: Partial<MausAvatarProps>) =>
   renderToStaticMarkup(createElement(MausAvatar, { color: "green", animated: false, ...props }));
@@ -21,31 +21,35 @@ const renderBot = (bot: Partial<BotAvatarProps["bot"]>) =>
   );
 
 describe("MausAvatar body", () => {
-  it("wears the cursor when no body is given", () => {
-    expect(render({})).toContain(MASCOT_BODIES.cursor.fit);
+  it("wears our default geometric cloud-blob shape when no body is given", () => {
+    const markup = render({});
+    expect(markup).toContain('data-geo-mascot="true"');
+    expect(markup).toContain('data-geo-shape="cursor"');
+    expect(markup).toContain(GEO_MASCOT_SHAPES.cursor.path);
   });
 
-  it("draws every shape but the cursor with the Open Bot Avatar engine", () => {
-    expect(render({ bodyId: "star" })).toContain('data-object-body="star"');
-    expect(render({ bodyId: "circle" })).toContain('data-object-body="circle"');
+  it("draws every geometric shape with our geometric mascot renderer and keeps object bodies on ObjectAvatar", () => {
+    expect(render({ bodyId: "star" })).toContain('data-geo-shape="star"');
+    expect(render({ bodyId: "circle" })).toContain('data-geo-shape="circle"');
+    expect(render({ bodyId: "obj-ghost" })).toContain('data-object-body="ghost"');
     expect(render({})).not.toContain("data-object-body");
   });
 
-  it("paints the cursor in a gradient of its custom colour", () => {
+  it("paints the default geometric mascot in a gradient of its custom colour", () => {
     const stops = (markup: string) => [...markup.matchAll(/stop-color="([^"]+)"/g)].map((m) => m[1]);
     expect(stops(render({ bodyColor: "#123456" }))).toContain("#123456");
     expect(stops(render({ bodyColor: "not a colour" }))).not.toContain("not a colour");
   });
 
-  it("falls back to the cursor for an unknown body", () => {
+  it("falls back to the default geometric cloud-blob shape for an unknown body", () => {
     // SAFETY: "hexagram" is deliberately not a MascotBodyId, to exercise the runtime fallback for persisted or streamed
     // data.
-    expect(render({ bodyId: "hexagram" as MausAvatarProps["bodyId"] })).toContain(
-      MASCOT_BODIES.cursor.fit,
-    );
+    const markup = render({ bodyId: "hexagram" as MausAvatarProps["bodyId"] });
+    expect(markup).toContain('data-geo-shape="cursor"');
+    expect(markup).toContain(GEO_MASCOT_SHAPES.cursor.path);
   });
 
-  it("paints the cursor with the per-bot gradient, never a flat black fill", () => {
+  it("paints the default geometric mascot with the per-bot gradient, never a flat black fill", () => {
     const markup = render({});
     expect(markup).not.toContain('fill="#000000"');
     expect(markup).not.toContain("{{GRADIENT}}");
@@ -66,12 +70,10 @@ describe("mascot facial feature colors", () => {
     }
   });
 
-  it("cuts the features out of the body when no colour is set", () => {
+  it("picks high-contrast face ink automatically when no colour is set", () => {
     expect(renderBot({ color: "chrome", mascotFaceColor: null })).toContain('stroke="#1E2833"');
-    for (const markup of [renderBot({ mascotBody: "ghost" }), renderBot({})]) {
-      expect(markup).toContain("<mask");
-      expect(markup).not.toMatch(/stroke="#(?:ffffff|0d0a10)"/);
-    }
+    expect(renderBot({ color: "green", mascotFaceColor: null })).toContain('fill="#ffffff"');
+    expect(renderBot({ mascotBody: "ghost" })).toContain("<mask");
   });
 
   it("does not paint features over an uploaded image", () => {
