@@ -1,5 +1,52 @@
 <div align="center">
 
+# OpenMausBot-more
+
+**更类似于 Grok Bot 的动效和交互体验 —— 基于 [OpenMausBot](https://github.com/milind-soni/OpenMausBot)（Apache 2.0 纯开源版）的前端体验重塑**
+
+<sub>保留上游全部底层引擎、本地数据格式与原生 CLI 直连能力（Codex / Claude / Google Antigravity 等），移除了非开源 <code>enterprise/</code> 目录，专注于打磨更贴近 Grok Bot 的视觉、动效与多 Bot 协作交互体验。</sub>
+
+</div>
+
+## 本仓库改动亮点（更类似于 Grok Bot 的动效和交互体验）
+
+- **原创几何有机吉祥物与旋转思考动效**：内置 10 款几何有机形象，待机自然眨眼，思考与工作中支持 360° 柔和旋转与脉动呼吸动效。
+- **自定义机器人头像上传与裁剪**：新建机器人弹窗与侧栏右键「编辑头像」一步直达，支持图片上传、拖拽调焦、100%–300% 缩放、圆形 / 圆角 / 方形切换，并为上传图片头像配套工作态光环与思考微摇动效。
+- **贴近 Grok Bot 的群聊与单聊交互**：左下角贴边 22px 小头像、气泡上方极简名标、温润大圆角气泡、简洁模式居中悬浮毛玻璃群聊胶囊顶栏、清爽行内 `@提及`、无刺眼亮蓝聚焦外框的输入框，完整适配浅色 / 深色双主题。
+- **多 Bot 协作状态与群聊实时汇总**：气泡间居中轻盈协作状态行（`发消息给 [头像] 队友`）、实时双向协作提示，以及群聊底部多 Bot 实时工作汇总栏（`A、B 和另外 N 个正在工作…`）。
+- **全量简体中文与零底层入侵**：补齐 100% 简体中文翻译词条；仅优化前端表现层（`src/`），不改动 `server/`、`shared/`、`electron/`、`packages/` 底层逻辑，便于持续同步上游更新。
+
+### 界面预览
+
+| 群聊界面（浅色模式） | 群聊界面（深色模式） |
+| --- | --- |
+| ![群聊界面（浅色模式）](docs/screenshots/grok-ui/group-light.png) | ![群聊界面（深色模式）](docs/screenshots/grok-ui/group-dark.png) |
+
+| 多 Bot 协作往来与居中状态行 | 新建机器人与自定义头像裁剪 |
+| --- | --- |
+| ![多 Bot 协作往来与居中状态行](docs/screenshots/grok-ui/dm-collab-light.png) | ![新建机器人与自定义头像裁剪](docs/screenshots/grok-ui/new-bot-avatar.png) |
+
+### 本地开发运行
+
+```bash
+pnpm install
+# 分别启动后端服务、前端界面与 Electron 桌面端
+pnpm dev:server
+pnpm dev
+pnpm dev:electron
+```
+
+### 开源许可说明
+
+本仓库基于 [milind-soni/OpenMausBot](https://github.com/milind-soni/OpenMausBot)（[Apache License 2.0](LICENSE)），已移除非开源 `enterprise/` 目录，并完整保留原始 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。本独立开源项目受 Grok Bot 启发，与 xAI 无隶属关系。
+
+---
+
+<details>
+<summary>展开查看上游 OpenMausBot 原始英文说明（Upstream README）</summary>
+
+<div align="center">
+
 # OpenMausBot
 
 **The open-source Grok Bot alternative: your own team of AI bots, in a chat app.**
@@ -560,3 +607,5 @@ used under the MIT License; its license and our changes are in
 OpenMausBot is an independent, open-source project inspired by Grok Bot. It is
 not affiliated with, endorsed by, or associated with xAI; "Grok" is a trademark
 of its respective owner.
+
+</details>
