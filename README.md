@@ -33,8 +33,72 @@ pnpm install
 # 分别启动后端服务、前端界面与 Electron 桌面端
 pnpm dev:server
 pnpm dev
-pnpm dev:electron
+pnpm dev:desktop
 ```
+
+### 手机端同步与远程访问指南（iPhone / Android）
+
+电脑端是运行主机（保存机器人、引擎进程与本地数据），手机作为随身遥控端与电脑实时双向同步。请先在电脑端 **设置 → 设备** 中开启 **「让这台电脑保持唤醒」**，保持电脑在线不休眠。
+
+| 同步方案 | 手机端界面 | 是否需要自有域名 | 与 iPhone 其他代理 VPN 冲突 | 推荐人群 |
+| :--- | :--- | :--- | :--- | :--- |
+| **方案一：自有域名 + Cloudflare Tunnel** | **本仓库 Grok Bot 改版界面与动效**（PWA） | 需要（托管在 Cloudflare） | **不冲突** | 推荐！出门 5G、开代理都能用改版界面 |
+| **方案二：Tailscale 私有 HTTPS** | **本仓库 Grok Bot 改版界面与动效**（PWA） | 不需要 | 会冲突（iOS 仅允许单 VPN） | 无自有域名、手机不需要同时开其他 VPN |
+| **方案三：App Store 原生 MausBot App** | 上游原版原生客户端界面 | 不需要 | **不冲突**（同 Wi-Fi / 随处连接） | 零配置扫码即用，偏爱原生 App 手感 |
+
+#### 方案一：自有域名 + Cloudflare Tunnel（推荐 · 同步本仓库改版界面且不冲突 VPN）
+
+适合拥有已托管在 Cloudflare 的个人域名（下例以 `bot.example.com` 为占位域名）的用户。后端原生支持反代鉴权：所有经隧道转发且保留真实 `Host` 的外部请求，未配对前均会被自动拦截返回 `403`，不会裸奔。
+
+1. **创建命名隧道并绑定子域名**（打包版 App 内已自带 `cloudflared`，也可直接安装官方 `cloudflared`）：
+   ```bash
+   cloudflared tunnel login
+   cloudflared tunnel create openmausbot
+   cloudflared tunnel route dns openmausbot bot.example.com
+   ```
+2. **编写隧道配置 `config.yml`**（关键：显式保留外部 `httpHostHeader`，触发 OpenMausBot 远程配对安全校验）：
+   ```yaml
+   tunnel: <YOUR_TUNNEL_ID>
+   credentials-file: /path/to/<YOUR_TUNNEL_ID>.json
+   protocol: http2
+
+   ingress:
+     - hostname: bot.example.com
+       service: http://127.0.0.1:8799
+       originRequest:
+         httpHostHeader: bot.example.com
+     - service: http_status:404
+   ```
+3. **启动隧道**：
+   ```bash
+   cloudflared tunnel --config /path/to/config.yml run
+   ```
+   > **提示**：若电脑同时开启了 TUN 虚拟网卡代理导致隧道 TLS 握手报 `EOF`，可在启动命令中加上 `--edge-bind-address <电脑局域网物理网卡IP>` 及官方 Cloudflare 边缘节点（`--edge 198.41.192.167:7844 --edge 198.41.200.13:7844`）走物理网卡直连边缘；也可配合 macOS `LaunchAgent` 设为开机后台常驻。
+4. **手机配对并添加到主屏幕**：
+   - 在电脑端打开 **设置 → 设备 → 添加设备 → 添加电脑 → 改为手动输入**，获取 **12 位一次性配对码**；
+   - 在 iPhone 的 **Safari** 打开 `https://bot.example.com`，点底部 **分享 → 添加到主屏幕**（保持勾选「作为网页 App 打开」）；
+   - **从 iPhone 桌面图标打开**，输入刚才的 12 位一次性配对码即可永久记住登录态，以后随时可在电脑端 **设置 → 设备** 管理或吊销授权。
+
+#### 方案二：Tailscale 私有 HTTPS（免域名 · 同步本仓库改版界面）
+
+1. 在电脑和手机上安装并登录同一个 [Tailscale](https://tailscale.com) 账号。
+2. 在 Tailscale 控制台的 **DNS** 页面开启 **MagicDNS** 与 **HTTPS Certificates**。
+3. 在电脑终端把本机 `8799` 映射到私有 Tailnet HTTPS（或使用命令行 `openmausbot serve --tailscale`）：
+   ```bash
+   tailscale serve --bg http://127.0.0.1:8799
+   ```
+4. 在手机 Safari 打开 `https://<your-mac>.<your-tailnet>.ts.net/`，点 **分享 → 添加到主屏幕** 并按方案一步骤 4 配对即可。
+   > **提示**：由于 iOS 同一时间只允许开启一个 VPN 配置，若你的 iPhone 日常需要保持开启其他代理 VPN，建议优先选择方案一或方案三。
+
+#### 方案三：App Store / Google Play 原生「MausBot」客户端（最省心 · 扫码直连）
+
+1. 在手机应用商店搜索并安装官方 **MausBot** 客户端。
+2. 在电脑端打开 **设置 → 设备 → 添加手机**，按场景开启对应连接通道：
+   - **同一 Wi-Fi**：手机与电脑在同一局域网下直连，不冲突代理；
+   - **通过 MausBot 随处连接**：内置端到端加密中继，出门 5G 随时可用且不占用 iPhone 的 VPN 槽位；
+   - **Tailscale**：适合已部署 Tailscale 私有网络的环境。
+3. 使用手机端 **MausBot** App 扫描电脑屏幕上的配对二维码即可同步全部机器人、对话与审批卡片。
+   > **说明**：原生 App 数据与电脑端 100% 实时同步，但其界面为上游原版原生 UI；如需在手机上同样体验本仓库的 Grok Bot 动效与改版视觉，请使用方案一或方案二。
 
 ### 开源许可说明
 
