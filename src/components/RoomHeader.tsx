@@ -95,7 +95,7 @@ function memberMauses(group: Group, members: Bot[], placeOf: (entry: RoomQueueEn
         )}
       >
         <span className={cn("inline-flex", held && "opacity-50 grayscale")}>
-          <BotAvatar bot={b} state={busy ? "working" : (normalizeState(b.mascotExpression) ?? "happy")} size={26} animated={busy} />
+          <BotAvatar bot={b} state={busy ? "thinking" : (normalizeState(b.mascotExpression) ?? "happy")} size={26} animated={busy} />
         </span>
         {held && !busy && (
           <span
@@ -198,7 +198,7 @@ export function RoomHeader({
               title={t("room.members.manage")}
               aria-label={membersLabel}
               style={headerNoDragStyle}
-              className="flex items-center rounded-full py-0.5 pl-1 pr-1.5 hover:bg-raised/60"
+              className="grok-room-faces-pill flex items-center rounded-full py-1 pl-1.5 pr-2 hover:bg-raised/70"
             >
               <span className="flex items-center -space-x-1.5">
                 {faces.slice(0, SIMPLE_FACES)}

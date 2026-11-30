@@ -24,17 +24,27 @@ describe("GeoMascotAvatar", () => {
     expect(paths.size).toBe(10);
   });
 
-  it("shows ambient working halo and working marker when busy and animated", () => {
+  it("shows ambient working halo and distinct spin-thinking vs working motion modes", () => {
+    const thinking = renderToStaticMarkup(
+      createElement(GeoMascotAvatar, { color: "purple", bodyId: "squircle", state: "thinking", animated: true }),
+    );
+    expect(thinking).toContain('data-geo-working="true"');
+    expect(thinking).toContain('data-geo-motion-mode="thinking"');
+    expect(thinking).toContain("geo-mascot-spin-group");
+    expect(thinking).toContain("geo-mascot-halo");
+
     const working = renderToStaticMarkup(
       createElement(GeoMascotAvatar, { color: "purple", bodyId: "squircle", state: "working", animated: true }),
     );
     expect(working).toContain('data-geo-working="true"');
+    expect(working).toContain('data-geo-motion-mode="working"');
     expect(working).toContain("geo-mascot-halo");
 
     const idle = renderToStaticMarkup(
       createElement(GeoMascotAvatar, { color: "purple", bodyId: "squircle", state: "idle", animated: false }),
     );
     expect(idle).not.toContain('data-geo-working="true"');
+    expect(idle).not.toContain("data-geo-motion-mode=");
     expect(idle).not.toContain("geo-mascot-halo");
   });
 

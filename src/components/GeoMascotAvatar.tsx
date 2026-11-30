@@ -36,6 +36,15 @@ export interface GeoMascotAvatarProps {
   kind?: AvatarKind;
 }
 
+const THINKING_STATES = new Set<MausState>([
+  "thinking",
+  "searching",
+  "loading",
+  "orbit",
+  "radar",
+  "humming",
+]);
+
 const WORKING_STATES = new Set<MausState>([
   "working",
   "thinking",
@@ -154,16 +163,16 @@ function GeoEyes({
   if (mood === "working") {
     return (
       <>
-        <rect x={-15.2} y={-6.8} width={8.4} height={11.2} rx={4.2} fill={ink} />
-        <rect x={6.8} y={-6.8} width={8.4} height={11.2} rx={4.2} fill={ink} />
+        <rect x={-15.4} y={-7.2} width={8.6} height={12.4} rx={4.3} fill={ink} />
+        <rect x={6.8} y={-7.2} width={8.6} height={12.4} rx={4.3} fill={ink} />
         {showMouth && !compact && (
           <path
-            d="M -4 8.6 L 4 8.6"
+            d="M -3.8 8.8 Q 0 10.6 3.8 8.8"
             fill="none"
             stroke={ink}
-            strokeWidth={2.6}
+            strokeWidth={2.5}
             strokeLinecap="round"
-            opacity={0.78}
+            opacity={0.74}
           />
         )}
       </>
@@ -256,6 +265,12 @@ function GeoMascotAvatarInner(
   const mood = moodForState(effectiveState);
   const isWorking = WORKING_STATES.has(effectiveState);
   const isLive = animated ?? (ACTIVE_STATES.has(effectiveState) || motionState !== null);
+  const motionMode: "thinking" | "working" | undefined =
+    isWorking && isLive
+      ? THINKING_STATES.has(effectiveState)
+        ? "thinking"
+        : "working"
+      : undefined;
 
   const triggerBeat = (next: "blink" | "spin", ms: number) => {
     if (beatTimer.current) clearTimeout(beatTimer.current);
@@ -304,8 +319,8 @@ function GeoMascotAvatarInner(
     return () => window.removeEventListener("pointermove", onMove);
   }, [trackPointer, animated]);
 
-  const gx = (gaze?.x ?? 0) * 3.5 + pointerOffset.x + (isWorking ? 1.1 : 0);
-  const gy = (gaze?.y ?? 0) * 3.5 + pointerOffset.y + (isWorking ? -0.9 : 0);
+  const gx = (gaze?.x ?? 0) * 3.5 + (motionMode ? 0 : pointerOffset.x);
+  const gy = (gaze?.y ?? 0) * 3.5 + (motionMode ? 0 : pointerOffset.y);
   const compact = size <= 24;
   const glossOpacity = parsedMaterial === "matte" ? 0.14 : parsedMaterial === "metallic" ? 0.48 : 0.32;
   const finalScale = shape.face.scale * (eyeScale || 1);
@@ -317,6 +332,7 @@ function GeoMascotAvatarInner(
       data-geo-mascot="true"
       data-geo-shape={shape.id}
       data-geo-working={isWorking && isLive ? "true" : undefined}
+      data-geo-motion-mode={motionMode}
       data-geo-animated={isLive && mood !== "sleepy" ? "true" : undefined}
       data-geo-interactive={trackPointer ? "true" : undefined}
       data-geo-beat={beat !== "none" ? beat : undefined}
@@ -361,45 +377,47 @@ function GeoMascotAvatarInner(
         )}
 
         <g className="geo-mascot-body-group">
-          {parsedMaterial === "fluffy" && (
-            <path d={shape.path} fill={palette.base} opacity={0.22} transform="translate(50 50) scale(1.06) translate(-50 -50)" />
-          )}
-
-          {/* Main geometric body */}
-          <path d={shape.path} fill={`url(#${gradId})`} />
-
-          {/* Soft ceramic / metallic specular highlight clipped to body */}
-          <g clipPath={`url(#${clipId})`}>
-            <ellipse
-              cx={shape.gloss.cx}
-              cy={shape.gloss.cy}
-              rx={shape.gloss.rx}
-              ry={shape.gloss.ry}
-              fill={`url(#${glossId})`}
-              transform={`rotate(${shape.gloss.rotate} ${shape.gloss.cx} ${shape.gloss.cy})`}
-            />
-            {parsedMaterial === "metallic" && (
-              <rect
-                x={-15}
-                y={30}
-                width={130}
-                height={14}
-                fill="#ffffff"
-                opacity={0.18}
-                transform="rotate(-24 50 50)"
-              />
+          <g className="geo-mascot-spin-group">
+            {parsedMaterial === "fluffy" && (
+              <path d={shape.path} fill={palette.base} opacity={0.22} transform="translate(50 50) scale(1.06) translate(-50 -50)" />
             )}
-          </g>
 
-          {/* Crisp subtle inner rim */}
-          <path d={shape.path} fill="none" stroke={palette.rim} strokeWidth={1.6} />
+            {/* Main geometric body */}
+            <path d={shape.path} fill={`url(#${gradId})`} />
 
-          {/* Expressive geometric eyes & mouth */}
-          <g
-            className="geo-mascot-eyes"
-            transform={`translate(${shape.face.x + gx} ${shape.face.y + gy}) scale(${finalScale})`}
-          >
-            <GeoEyes mood={mood} ink={faceInk} showMouth={showMouth} compact={compact} />
+            {/* Soft ceramic / metallic specular highlight clipped to body */}
+            <g clipPath={`url(#${clipId})`}>
+              <ellipse
+                cx={shape.gloss.cx}
+                cy={shape.gloss.cy}
+                rx={shape.gloss.rx}
+                ry={shape.gloss.ry}
+                fill={`url(#${glossId})`}
+                transform={`rotate(${shape.gloss.rotate} ${shape.gloss.cx} ${shape.gloss.cy})`}
+              />
+              {parsedMaterial === "metallic" && (
+                <rect
+                  x={-15}
+                  y={30}
+                  width={130}
+                  height={14}
+                  fill="#ffffff"
+                  opacity={0.18}
+                  transform="rotate(-24 50 50)"
+                />
+              )}
+            </g>
+
+            {/* Crisp subtle inner rim */}
+            <path d={shape.path} fill="none" stroke={palette.rim} strokeWidth={1.6} />
+
+            {/* Expressive geometric eyes & mouth */}
+            <g
+              className="geo-mascot-eyes"
+              transform={`translate(${shape.face.x + gx} ${shape.face.y + gy}) scale(${finalScale})`}
+            >
+              <GeoEyes mood={mood} ink={faceInk} showMouth={showMouth} compact={compact} />
+            </g>
           </g>
         </g>
       </svg>

@@ -169,7 +169,7 @@ export const RoomFeedRow = memo(function RoomFeedRow({ row, groupId, bots, you, 
         <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[12px] leading-4">
           {row.working ? (
             <span className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
-              {workingBot && <BotAvatar bot={workingBot} state="working" size={16} motion="none" motionKey={0} animated={false} />}
+              {workingBot && <BotAvatar bot={workingBot} state="thinking" size={16} motion="none" motionKey={0} animated />}
               <span className="truncate">{workingBot ? t("sidebar.preview.botWorking", { name: workingBot.name }) : t("sidebar.preview.working")}</span>
             </span>
           ) : row.replies > 0 ? (

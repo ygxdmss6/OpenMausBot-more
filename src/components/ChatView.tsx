@@ -1129,6 +1129,7 @@ export const ChatView = memo(function ChatView({ bot: profile, inForkPanel = fal
                 forward={false}
                 lookAround={1}
                 trackPointer={false}
+                animated
               />
             }
             simple={!advanced}
