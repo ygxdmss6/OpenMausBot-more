@@ -1212,13 +1212,15 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
   return (
     <aside
       ref={sidebarRef} data-look="sidebar" data-sidebar-root={!phone || open ? "" : undefined}
+      data-drawer-open={open ? "true" : "false"}
+      aria-hidden={phone && !open ? true : undefined}
       tabIndex={-1}
       aria-label={t("sidebar.aria")}
       data-native-view-overlay
       data-sidebar
       onClick={(event) => {
-        // The phone's list covers the whole screen: choosing the bot that is already open has to dismiss it too.
-        if (phone && open && event.target instanceof Element && !(event.target instanceof HTMLInputElement) && event.target.closest("[data-sidebar-bot-row], [data-sidebar-hero]")) onClose();
+        // The phone's list covers the whole screen: choosing the bot or room that is already open has to dismiss it too.
+        if (phone && open && event.target instanceof Element && !(event.target instanceof HTMLInputElement) && event.target.closest("[data-sidebar-bot-row], [data-sidebar-group-row], [data-sidebar-hero]")) onClose();
       }}
       style={{ "--sidebar-width": `${sizing.width}px`, "--sidebar-max": sidePanelOpen ? "280px" : "calc(100vw - 320px)" } as CSSProperties}
       className={cn(
@@ -1230,7 +1232,9 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
         // this a containing block for its `fixed` descendants.
         "max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-full max-md:bg-app",
         "max-md:transition-transform max-md:duration-200",
-        open ? "max-md:translate-x-0" : "max-md:-translate-x-full",
+        open
+          ? "max-md:visible max-md:pointer-events-auto max-md:translate-x-0 max-md:opacity-100"
+          : "max-md:invisible max-md:pointer-events-none max-md:-translate-x-full max-md:opacity-0",
       )}
     >
       <GlassScrollFrame className="flex-1" fade><PlaceTint />

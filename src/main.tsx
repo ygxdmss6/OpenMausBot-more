@@ -20,6 +20,7 @@ import { PageBoundary } from "./components/PageBoundary";
 import { endedBeforeReload, forgetEndedSession } from "./lib/session-ended";
 import { signInGateShown } from "./lib/sign-in-gate";
 import { startDesktopLaunchMarks } from "./lib/launch-marks";
+import { installMobileViewportSync } from "./lib/mobile-viewport";
 import { serverFetch } from "./lib/relay-server";
 import "./styles.css";
 import "./styles/grok-reskin.css";
@@ -31,6 +32,7 @@ applyFont(readFont());
 applySoftwareRendering();
 applyChatWidth(readChatWidth());
 startTheme();
+installMobileViewportSync();
 const pageLanguage = loadPageLanguage();
 
 // The app is its own chunk, so these pages don't parse it. Everywhere else its fetch starts now, alongside the session

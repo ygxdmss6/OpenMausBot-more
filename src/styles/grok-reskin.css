@@ -79,15 +79,15 @@
     transform 160ms var(--grok-ease-out);
 }
 
-[data-sidebar-bot-row][aria-current="page"],
-[data-sidebar-bot-row][data-active="true"],
+[data-sidebar-bot-row]:not([data-sidebar-hero])[aria-current="page"],
+[data-sidebar-bot-row]:not([data-sidebar-hero])[data-active="true"],
 [data-sidebar-group-row][aria-current="page"],
 [data-sidebar-group-row][data-active="true"] {
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--color-ink) 9%, transparent),
     0 1px 2px rgb(0 0 0 / 0.04);
 }
 
-:root[data-skin="daylight"] [data-sidebar-bot-row][aria-current="page"],
+:root[data-skin="daylight"] [data-sidebar-bot-row]:not([data-sidebar-hero])[aria-current="page"],
 :root[data-skin="daylight"] [data-sidebar-group-row][aria-current="page"] {
   background-color: #ffffff;
   box-shadow:
@@ -802,4 +802,171 @@ button.grok-collab-pill:hover:not(:disabled) {
 :root[data-reduced-motion="true"] [data-look="bot-bubble"].turn-answer {
   animation: none !important;
   transition: none !important;
+}
+
+/* ── 10. Mobile & iOS Standalone PWA Layout, Safe-Area & Touch Polish ────── */
+@media (max-width: 767.98px) {
+  :root {
+    --chat-bubble-pct: 88%;
+    --chat-card-pct: 94%;
+  }
+
+  /* Lock the outer document shell on mobile so iOS Safari / standalone PWA
+     cannot pan the header behind the Dynamic Island or leave a blank gap
+     above the software keyboard. */
+  html,
+  body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+  }
+
+  #root {
+    position: fixed;
+    top: var(--mobile-vvt, 0px);
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: var(--mobile-vvh, 100%);
+    overflow: hidden;
+    box-sizing: border-box;
+    background-color: var(--color-app);
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+      env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  }
+
+  /* Collapse bottom safe-area inset while software keyboard is open so the
+     composer rests directly on top of the keyboard with zero white gap. */
+  :root[data-mobile-keyboard="true"] #root {
+    padding-bottom: 0px !important;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  /* Prevent iOS WebKit GPU compositor from bleeding off-screen sidebar
+     scroller layers transparently over the active chat. */
+  [data-sidebar][data-drawer-open="false"] {
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    translate: -105% 0 !important;
+  }
+
+  [data-sidebar][data-drawer-open="false"] [data-glass-frame],
+  [data-sidebar][data-drawer-open="false"] [data-scroll-fade-frame],
+  [data-sidebar][data-drawer-open="false"] .glass-scroller {
+    display: none !important;
+  }
+
+  /* When the mobile drawer is open, pin it cleanly over the entire visual
+     viewport with a guaranteed opaque surface and proper safe-area insets. */
+  [data-sidebar][data-drawer-open="true"] {
+    position: fixed !important;
+    top: var(--mobile-vvt, 0px) !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: var(--mobile-vvh, 100%) !important;
+    z-index: 45 !important;
+    background-color: var(--color-app) !important;
+    border-right: none !important;
+    isolation: isolate;
+    overflow: hidden;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+  }
+
+  :root[data-mobile-keyboard="true"] [data-sidebar][data-drawer-open="true"] {
+    padding-bottom: 0px !important;
+  }
+
+  [data-sidebar][data-drawer-open="true"] [data-glass-frame],
+  [data-sidebar][data-drawer-open="true"] [data-scroll-fade-frame] {
+    background-color: var(--color-app) !important;
+  }
+
+  /* Frosted circular back-to-list button aligned with the chat header pill. */
+  [data-mobile-back-btn] {
+    backdrop-filter: blur(18px) saturate(145%);
+    -webkit-backdrop-filter: blur(18px) saturate(145%);
+    box-shadow: var(--shadow-float);
+    transition: transform 140ms var(--grok-ease-out), background-color 140ms var(--grok-ease-out);
+  }
+
+  [data-mobile-back-btn]:active {
+    transform: scale(0.93);
+  }
+
+  /* Ensure scrolled transcript rows softly clear the top header on phones
+     instead of clashing behind header pills or status-bar text. */
+  [data-look="chat"] .glass-bar[data-glass-bar="top"]::before,
+  .glass-bar[data-chathead-float]::before {
+    content: "" !important;
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      var(--color-app) 0%,
+      color-mix(in srgb, var(--color-app) 94%, transparent) 68%,
+      transparent 100%
+    );
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    mask-image: none;
+  }
+
+  [data-look="chat-header"] [data-chathead-pill],
+  .grok-roomhead-capsule {
+    max-width: calc(100vw - 122px);
+  }
+
+  .glass-scroller {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    padding-inline: 12px;
+  }
+
+  /* Comfortable single-hand spacing & bubble sizing on phones */
+  [data-look="bot-bubble"][data-chat-bubble="simple"],
+  [data-look="user-bubble"][data-chat-bubble="simple"] {
+    padding-inline: 14px;
+    padding-block: 9px;
+    font-size: 15px;
+    line-height: 1.54;
+  }
+
+  /* Keep the jump-to-latest button neatly stacked above the skill burger pill */
+  [data-chat-jump-slot] button {
+    box-shadow: var(--shadow-float);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+  }
+
+  /* Mobile composer dock: crisp alignment & compact height when keyboard is open */
+  [data-look="composer"] {
+    align-items: center;
+  }
+
+  :root[data-mobile-keyboard="true"] [data-look="composer"] textarea {
+    max-height: 6.5rem;
+  }
+
+  :root[data-mobile-keyboard="true"] .chat-column-dock > div:last-child {
+    padding-bottom: 8px;
+  }
 }
