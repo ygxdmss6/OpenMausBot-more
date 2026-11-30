@@ -35,29 +35,32 @@ export function BotPanel({ bot, derived, linkedSection, onClose }: {
     return page ? [page] : [];
   });
   const [anchor, setAnchor] = useState<string | null>(() => initialTarget(linkedSection, link).anchor ?? null);
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorState, setEditorState] = useState<false | "default" | "bot" | "upload">(() =>
+    linkedSection && link?.section === linkedSection && link.avatarTab ? link.avatarTab : false,
+  );
+  const editorOpen = editorState !== false;
   const [editingInstructions, setEditingInstructions] = useState(() => Boolean(initialTarget(linkedSection, link).editInstructions));
   const bodyRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const page = stack.at(-1) ?? null;
 
   const scrollTop = () => bodyRef.current?.scrollTo({ top: 0 });
-  const go = (target: PanelTarget) => {
+  const go = (target: PanelTarget, openAvatarTab?: "bot" | "upload") => {
     setTab(target.tab);
     setStack(target.page ? [target.page] : []);
     setAnchor(target.anchor ?? null);
-    setEditorOpen(false);
+    setEditorState(openAvatarTab ?? false);
     setEditingInstructions(Boolean(target.editInstructions));
     scrollTop();
   };
   const openTab = (next: PanelTab) => go({ tab: next });
   const openPage = (next: SimplePageId) => {
     setStack((current) => [...current, next]);
-    setEditorOpen(false);
+    setEditorState(false);
     scrollTop();
   };
   const closeEditor = () => {
-    setEditorOpen(false);
+    setEditorState(false);
     // The card held focus: hand it back to the avatar that opened it, before the card goes, not to the page body.
     editorRef.current?.querySelector<HTMLElement>("[data-panel-avatar]")?.focus();
   };
@@ -68,7 +71,10 @@ export function BotPanel({ bot, derived, linkedSection, onClose }: {
 
   // A new link re-runs this even when it names the section already linked, so a repeated link lands there again.
   useEffect(() => {
-    if (linkedSection) go(linkTarget(linkedSection, link));
+    if (linkedSection) {
+      const requestedTab = link?.section === linkedSection ? link.avatarTab : undefined;
+      go(linkTarget(linkedSection, link), requestedTab);
+    }
   }, [linkedSection, link]);
 
   useEffect(() => {
@@ -123,12 +129,19 @@ export function BotPanel({ bot, derived, linkedSection, onClose }: {
                 activeState={derived.activeState}
                 patch={derived.patch}
                 editorOpen={editorOpen}
-                onToggleEditor={() => setEditorOpen((open) => !open)}
+                onToggleEditor={() => setEditorState((current) => (current ? false : "default"))}
               />
               {editorOpen && (
                 <>
                   <div className="fixed inset-0 z-20" aria-hidden="true" data-panel-scrim onClick={closeEditor} />
-                  <AvatarEditorCard bot={bot} activeState={derived.activeState} onPatch={derived.patch} onClose={closeEditor} />
+                  <AvatarEditorCard
+                    key={editorState}
+                    bot={bot}
+                    activeState={derived.activeState}
+                    initialTab={editorState === "upload" || editorState === "bot" ? editorState : undefined}
+                    onPatch={derived.patch}
+                    onClose={closeEditor}
+                  />
                 </>
               )}
             </div>

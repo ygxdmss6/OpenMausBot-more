@@ -636,7 +636,7 @@ button.grok-collab-pill:hover:not(:disabled) {
     inset 0 0 0 0.5px rgb(255 255 255 / 0.08);
 }
 
-/* ── 8. Quick New-Bot Appearance Dialog ──────────────────────────────────── */
+/* ── 8. Quick New-Bot Appearance Dialog & Custom Uploaded Avatar Motion ──── */
 .grok-newbot-backdrop {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -645,6 +645,46 @@ button.grok-collab-pill:hover:not(:disabled) {
 
 .grok-newbot-card {
   animation: grok-card-in 220ms var(--grok-ease-out) both;
+}
+
+.grok-avatar-dropzone[data-drag-over="true"] {
+  border-color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  color: var(--color-ink);
+}
+
+.grok-picture-avatar {
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.14), inset 0 0 0 0.5px rgb(255 255 255 / 0.16);
+  transition: transform 200ms var(--grok-ease-out), box-shadow 200ms var(--grok-ease-out);
+}
+
+:root[data-skin="midnight"] .grok-picture-avatar {
+  box-shadow: 0 3px 9px rgb(0 0 0 / 0.42), inset 0 0 0 0.5px rgb(255 255 255 / 0.12);
+}
+
+.grok-picture-avatar[data-avatar-working="true"] {
+  animation: grok-picture-think 2.3s cubic-bezier(0.45, 0.05, 0.35, 1) infinite;
+}
+
+@keyframes grok-picture-think {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--color-accent) 52%, transparent),
+      0 2px 8px rgb(0 0 0 / 0.18);
+  }
+  28% {
+    transform: translateY(-1.5px) rotate(-6deg) scale(1.035);
+    box-shadow:
+      0 0 0 4px color-mix(in srgb, var(--color-accent) 26%, transparent),
+      0 4px 12px rgb(0 0 0 / 0.22);
+  }
+  64% {
+    transform: translateY(-1.5px) rotate(6deg) scale(1.035);
+    box-shadow:
+      0 0 0 4px color-mix(in srgb, var(--color-accent) 26%, transparent),
+      0 4px 12px rgb(0 0 0 / 0.22);
+  }
 }
 
 @keyframes grok-fade-in {
@@ -659,6 +699,7 @@ button.grok-collab-pill:hover:not(:disabled) {
   .geo-mascot-spin-group,
   .geo-mascot-halo,
   .geo-mascot-eyes,
+  .grok-picture-avatar,
   .grok-exchange-arrows,
   .grok-room-working-bar,
   [data-ask-card="pending"],
@@ -678,6 +719,7 @@ button.grok-collab-pill:hover:not(:disabled) {
 :root[data-reduced-motion="true"] .geo-mascot-spin-group,
 :root[data-reduced-motion="true"] .geo-mascot-halo,
 :root[data-reduced-motion="true"] .geo-mascot-eyes,
+:root[data-reduced-motion="true"] .grok-picture-avatar,
 :root[data-reduced-motion="true"] .grok-exchange-arrows,
 :root[data-reduced-motion="true"] .grok-room-working-bar,
 :root[data-reduced-motion="true"] [data-ask-card="pending"],

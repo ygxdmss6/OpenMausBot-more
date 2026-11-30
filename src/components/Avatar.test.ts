@@ -140,6 +140,11 @@ describe("theme hooks on faces", () => {
     expect(picture("working")).toMatch(/data-avatar="picture"[^>]*data-bot-state="working"/);
     expect(picture("thinking")).toContain('data-bot-state="thinking"');
     expect(picture(), "a picture with no state is idle").toContain('data-bot-state="idle"');
+    const animatedThinking = renderToStaticMarkup(createElement(BotAvatar, {
+      bot: { color: "green", avatarUrl: "/api/attachments/a.png", avatarCrop: "circle" }, state: "thinking", animated: true,
+    }));
+    expect(animatedThinking).toContain('data-avatar-working="true"');
+    expect(animatedThinking).not.toContain("<svg");
   });
 
   it("marks the person's picture and their initials", () => {

@@ -163,6 +163,22 @@ export function resolveBotAvatarOutcome(params: {
   return "flatImage";
 }
 
+const PICTURE_WORKING_STATES = new Set<MausState>([
+  "working",
+  "thinking",
+  "searching",
+  "loading",
+  "writing",
+  "sending",
+  "receiving",
+  "uploading",
+  "orbit",
+  "radar",
+  "progress",
+  "humming",
+  "dictating",
+]);
+
 export function BotAvatar({ bot, size = 44, label, readable = false, ...mascotProps }: BotAvatarProps) {
   const profile = botAvatarProfile(bot);
   const festival = useFestivalDress();
@@ -198,11 +214,15 @@ export function BotAvatar({ bot, size = 44, label, readable = false, ...mascotPr
   const focusX = clampAvatarFocus(bot.avatarFocusX ?? 0.5);
   const focusY = clampAvatarFocus(bot.avatarFocusY ?? 0.5);
   const origin = `${focusX * 100}% ${focusY * 100}%`;
+  const pictureState = mascotProps.state ?? "idle";
+  const pictureWorking = PICTURE_WORKING_STATES.has(pictureState) && mascotProps.animated !== false;
   return (
     <span
       {...avatarMarks("bot", "picture")}
-      data-bot-state={mascotProps.state ?? "idle"}
-      className="relative block shrink-0 overflow-hidden bg-raised"
+      data-bot-state={pictureState}
+      data-bot-color={bot.color}
+      data-avatar-working={pictureWorking ? "true" : undefined}
+      className="grok-picture-avatar relative block shrink-0 overflow-hidden bg-raised"
       style={{ width: size, height: size, borderRadius: radius }}
     >
       <img

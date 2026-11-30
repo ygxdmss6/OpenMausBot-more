@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Crown, Pencil } from "lucide-react";
+import { Camera, Crown, Pencil } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -96,6 +96,16 @@ export function PanelHero({ bot, activeState, patch, editorOpen, onToggleEditor 
             <span className="sr-only">{t("chat.chiefOfStaff")}</span>
           </span>
         )}
+        <span
+          aria-hidden="true"
+          data-panel-avatar-cam=""
+          className={cn(
+            "grok-avatar-cam-badge absolute flex size-[22px] items-center justify-center rounded-full bg-raised text-ink-secondary ring-[2.5px] ring-app transition-transform group-hover:scale-105 group-hover:text-ink",
+            bot.chiefOfStaff ? "-bottom-0.5 -left-0.5" : "-bottom-0.5 -right-0.5",
+          )}
+        >
+          <Camera size={11} />
+        </span>
         <span
           aria-hidden="true"
           className="pointer-events-none absolute left-1/2 top-[calc(100%+4px)] z-10 -translate-x-1/2 whitespace-nowrap rounded-md border border-hairline bg-menu px-[7px] py-0.5 text-[12px] text-ink opacity-0 transition-opacity group-hover:opacity-100"

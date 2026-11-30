@@ -105,4 +105,65 @@ describe("Quick new-bot appearance hook", () => {
     expect(createdBot).toMatchObject({ name: "代码搭档", mascotBody: "hexagon", color: "purple" });
     expect(patches.some((p) => p.mascotBody === "hexagon" && p.color === "purple")).toBe(true);
   });
+
+  it("applies uploaded custom avatar picture, crop, zoom, and focus when chosen during quick creation", async () => {
+    setNewBotAppearanceAsker(async () => ({
+      name: "摄影师",
+      mascotBody: "cursor",
+      color: "coral",
+      mascotBodyColor: null,
+      avatarUrl: "/api/attachments/portrait.png",
+      avatarCrop: "circle",
+      avatarZoom: 1.45,
+      avatarFocusX: 0.4,
+      avatarFocusY: 0.3,
+    }));
+    const patches: Record<string, unknown>[] = [];
+    let createdBot: Bot | null = null;
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (path === "/api/bot-defaults") {
+        return {
+          defaults: { profile: {}, memory: {}, skills: [], routines: [] },
+          modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+          suggestedName: "Momo",
+        };
+      }
+      if (path === "/api/bots" && method === "POST") {
+        createdBot = {
+          id: "bot-2",
+          threadId: "t-2",
+          name: body.name,
+          title: "",
+          description: "",
+          soul: "",
+          color: "green",
+          notifications: true,
+          unread: false,
+          messages: [],
+          modelSelection: body.modelSelection ?? { instanceId: "", model: "" },
+        } as Bot;
+        return { bot: createdBot };
+      }
+      if (path === "/api/bots/bot-2" && method === "PATCH") {
+        patches.push(body);
+        createdBot = { ...createdBot!, ...body };
+        return { bot: createdBot };
+      }
+      return {};
+    });
+    const dispatch = vi.fn<(action: Action) => void>();
+    await makeNewBot({ type: "newBot" }, [], dispatch, false, request as never);
+    expect(createdBot).toMatchObject({
+      name: "摄影师",
+      color: "coral",
+      avatarUrl: "/api/attachments/portrait.png",
+      avatarCrop: "circle",
+      avatarZoom: 1.45,
+      avatarFocusX: 0.4,
+      avatarFocusY: 0.3,
+    });
+    expect(patches.some((p) => p.avatarUrl === "/api/attachments/portrait.png" && p.avatarCrop === "circle")).toBe(true);
+  });
 });

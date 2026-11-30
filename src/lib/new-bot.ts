@@ -1,4 +1,5 @@
 import type { NewBotDefaults } from "../../shared/new-bot-defaults";
+import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import type { BotBodyId } from "../../shared/bot-body";
 import { api, type Action, type Bot, type ModelSelection } from "@/state/store";
 import type { MausColor } from "./mascot";
@@ -58,6 +59,11 @@ export interface NewBotAppearanceChoice {
   mascotBody?: BotBodyId;
   color?: MausColor;
   mascotBodyColor?: string | null;
+  avatarUrl?: string | null;
+  avatarCrop?: BotAvatarCrop;
+  avatarZoom?: number;
+  avatarFocusX?: number;
+  avatarFocusY?: number;
 }
 
 let appearanceAsker: ((suggestedName?: string) => Promise<NewBotAppearanceChoice | null>) | null = null;
@@ -87,6 +93,11 @@ async function createNewBot(
     if (appearance.mascotBody) patch.mascotBody = appearance.mascotBody;
     if (appearance.color) patch.color = appearance.color;
     if (appearance.mascotBodyColor !== undefined) patch.mascotBodyColor = appearance.mascotBodyColor;
+    if (appearance.avatarUrl !== undefined) patch.avatarUrl = appearance.avatarUrl;
+    if (appearance.avatarCrop !== undefined) patch.avatarCrop = appearance.avatarCrop;
+    if (appearance.avatarZoom !== undefined) patch.avatarZoom = appearance.avatarZoom;
+    if (appearance.avatarFocusX !== undefined) patch.avatarFocusX = appearance.avatarFocusX;
+    if (appearance.avatarFocusY !== undefined) patch.avatarFocusY = appearance.avatarFocusY;
     if (Object.keys(patch).length === 0) return bot;
     try {
       const updated = await request<{ bot?: Bot }>(`/api/bots/${bot.id}`, {
@@ -112,7 +123,20 @@ async function createNewBot(
   if (appearance?.mascotBody) template.profile.mascotBody = appearance.mascotBody;
   if (appearance?.color) template.profile.color = appearance.color;
   if (appearance?.mascotBodyColor !== undefined) template.profile.mascotBodyColor = appearance.mascotBodyColor;
+  if (appearance?.avatarUrl !== undefined) template.profile.avatarUrl = appearance.avatarUrl;
+  if (appearance?.avatarCrop !== undefined) template.profile.avatarCrop = appearance.avatarCrop;
   const draft = new BotCreationDraft(template, () => {}, request);
+  if (
+    appearance?.avatarZoom !== undefined ||
+    appearance?.avatarFocusX !== undefined ||
+    appearance?.avatarFocusY !== undefined
+  ) {
+    draft.patch({
+      ...(appearance.avatarZoom !== undefined ? { avatarZoom: appearance.avatarZoom } : {}),
+      ...(appearance.avatarFocusX !== undefined ? { avatarFocusX: appearance.avatarFocusX } : {}),
+      ...(appearance.avatarFocusY !== undefined ? { avatarFocusY: appearance.avatarFocusY } : {}),
+    });
+  }
   const startsOnAsk = draft.bot.approvalMode === "auto" && draft.bot.computer === "local";
   if (startsOnAsk) draft.patch({ approvalMode: "ask" });
   const reportsTo = team ? reportsToFor(null, draft.bot.section, bots, team) ?? undefined : undefined;

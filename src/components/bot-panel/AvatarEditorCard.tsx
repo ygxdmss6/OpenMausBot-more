@@ -53,16 +53,17 @@ const faceLabel = (state: MausState) => {
   return key ? t(key) : state;
 };
 
-export function AvatarEditorCard({ bot, activeState, onPatch, onClose }: {
+export function AvatarEditorCard({ bot, activeState, initialTab, onPatch, onClose }: {
   bot: Bot;
   activeState: MausState;
+  initialTab?: AvatarEditorTab;
   onPatch: (patch: AvatarPatch) => void;
   onClose: () => void;
 }) {
   const image = useAvatarImage(bot, onPatch);
   const { fileRef, crop, uploading, generating, busy, error, upload, removeImage, generate } = image;
   const showsImage = crop !== "mascot" && Boolean(bot.avatarUrl);
-  const [tab, setTab] = useState<AvatarEditorTab>(showsImage ? "upload" : "bot");
+  const [tab, setTab] = useState<AvatarEditorTab>(initialTab ?? (showsImage ? "upload" : "bot"));
   const tabsRef = useRef<HTMLDivElement>(null);
   // The card is a dialog: focus moves into it, onto the tab it opened on, so Escape and Tab work from the start.
   useEffect(() => {
@@ -262,12 +263,19 @@ export function AvatarEditorCard({ bot, activeState, onPatch, onClose }: {
               data-avatar-drop
               disabled={busy}
               onClick={() => fileRef.current?.click()}
-              onDragOver={(event) => event.preventDefault()}
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.currentTarget.dataset.dragOver = "true";
+              }}
+              onDragLeave={(event) => {
+                delete event.currentTarget.dataset.dragOver;
+              }}
               onDrop={(event) => {
                 event.preventDefault();
+                delete event.currentTarget.dataset.dragOver;
                 void upload(event.dataTransfer.files?.[0]);
               }}
-              className="flex w-full flex-col items-center gap-1.5 rounded-xl border-[1.5px] border-dashed border-ink/15 px-3 py-6 text-center text-[13px] text-ink-secondary hover:border-ink/25 hover:text-ink disabled:opacity-50"
+              className="grok-avatar-dropzone flex w-full flex-col items-center gap-1.5 rounded-xl border-[1.5px] border-dashed border-ink/15 px-3 py-6 text-center text-[13px] text-ink-secondary transition-colors hover:border-ink/25 hover:text-ink disabled:opacity-50"
             >
               {uploading ? <Loader2 size={22} className="animate-spin" /> : <ImagePlus size={22} />}
               <span>{t("botPanel.avatar.drop")}</span>

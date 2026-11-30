@@ -13,6 +13,8 @@ export interface PanelLink {
   page?: PageId;
   /** A card on the section's tab to scroll to, such as "conversations". */
   anchor?: string;
+  /** Opens the avatar editor popover directly on the requested tab (e.g. "upload"). */
+  avatarTab?: "bot" | "upload";
   nonce: number;
 }
 
@@ -27,9 +29,15 @@ const watchers = new Set<() => void>();
 export function openBotSettings(
   dispatch: (action: Action) => void,
   section: BotSettingsSection,
-  options: { botId?: string; page?: PageId; anchor?: string } = {},
+  options: { botId?: string; page?: PageId; anchor?: string; avatarTab?: "bot" | "upload" } = {},
 ): void {
-  latest = { section, ...(options.page ? { page: options.page } : {}), ...(options.anchor ? { anchor: options.anchor } : {}), nonce: (latest?.nonce ?? 0) + 1 };
+  latest = {
+    section,
+    ...(options.page ? { page: options.page } : {}),
+    ...(options.anchor ? { anchor: options.anchor } : {}),
+    ...(options.avatarTab ? { avatarTab: options.avatarTab } : {}),
+    nonce: (latest?.nonce ?? 0) + 1,
+  };
   dispatch({ type: "toggleSettings", open: true, section, ...(options.botId !== undefined ? { botId: options.botId } : {}) });
   for (const watch of Array.from(watchers)) watch();
 }
