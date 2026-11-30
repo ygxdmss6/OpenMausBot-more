@@ -13,13 +13,38 @@ function HandoffFiles({ message, threadId }: { message: Message; threadId?: stri
   return <div data-handoff-files className="max-w-[min(38rem,100%)] px-1"><MessageAttachmentGallery text="" attachments={message.attachments} message={{ threadId, messageId: message.id }} className="mb-0" /></div>;
 }
 
-export function HandoffReply({ message, threadId, children }: { message: Message; threadId?: string; children: ReactNode }) {
+/** Splits Chinese inline handoff phrases like "已发送给 视频监制" into verb + target so the mascot sits between them (Grok style). */
+const ZH_HANDOFF_PREFIX = /^(发消息给|已发送给|发送给|已转交给|转交给|已交给|交给|已通知|通知|已告知|告知|已联系|联系|询问|问了)\s*/;
+
+export function splitInlineHandoffLabel(text: string, targetName: string): { verb: string; target: string } | null {
+  const cleanTarget = targetName.trim();
+  if (!cleanTarget) return null;
+  const trimmed = text.trim();
+  const match = ZH_HANDOFF_PREFIX.exec(trimmed);
+  if (!match) return null;
+  const rest = trimmed.slice(match[0].length).trim();
+  if (rest !== cleanTarget) return null;
+  return { verb: match[1] === "已发送给" || match[1] === "发送给" ? "发消息给" : match[1]!, target: cleanTarget };
+}
+
+export function HandoffReply({
+  message,
+  threadId,
+  inlineCentered = false,
+  children,
+}: {
+  message: Message;
+  threadId?: string;
+  inlineCentered?: boolean;
+  children: ReactNode;
+}) {
   const files = <HandoffFiles message={message} threadId={threadId} />;
   const result = handoffResult(message);
   const doneWhen = message.doneWhen?.trim();
+  const hasFiles = Boolean(threadId && message.attachments?.some((attachment) => attachment.kind !== "audio"));
   if (doneWhen) {
     return (
-      <div className="flex flex-col items-start gap-1">
+      <div className="grok-handoff-card flex flex-col items-start gap-1">
         {children}
         {files}
         <p data-handoff-done-when className="max-w-[min(38rem,100%)] truncate px-3 text-[12px] text-ink-secondary" title={doneWhen}>
@@ -28,19 +53,28 @@ export function HandoffReply({ message, threadId, children }: { message: Message
       </div>
     );
   }
-  if (!result) return message.attachments?.length ? <div className="flex flex-col items-start gap-1">{children}{files}</div> : <div className="flex justify-start">{children}</div>;
+  if (!result) {
+    if (hasFiles || message.attachments?.length) {
+      return <div className="grok-handoff-card flex flex-col items-start gap-1">{children}{files}</div>;
+    }
+    return (
+      <div className={cn("flex", inlineCentered ? "grok-handoff-inline-wrap justify-center" : "justify-start")}>
+        {children}
+      </div>
+    );
+  }
   return (
-    <div className="flex flex-col items-start gap-1" data-handoff-reply={message.roomRequest?.id}>
+    <div className="grok-handoff-card flex flex-col items-start gap-1" data-handoff-reply={message.roomRequest?.id}>
       {children}
       {result.more === null
-        ? <p className={"max-w-[min(38rem,100%)] rounded-xl border border-hairline/40 bg-panel px-3 py-1.5 text-[13px] break-words text-ink-secondary"}>{result.preview}</p>
+        ? <p className="grok-handoff-reply-bubble max-w-[min(38rem,100%)] rounded-2xl border border-hairline/40 bg-panel px-3.5 py-2 text-[13px] break-words text-ink-secondary">{result.preview}</p>
         : (
-          <details className="group/reply w-fit max-w-full rounded-xl border border-hairline/40 bg-panel text-[13px] open:w-[min(38rem,100%)]">
-            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-1.5 text-ink-secondary hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+          <details className="grok-handoff-reply-bubble group/reply w-fit max-w-full rounded-2xl border border-hairline/40 bg-panel text-[13px] open:w-[min(38rem,100%)]">
+            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-2xl px-3.5 py-2 text-ink-secondary hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
               <span className="min-w-0 max-w-[34rem] truncate">{result.preview}</span>
-              <ChevronRight size={13} className="ml-auto shrink-0 group-open/reply:rotate-90" aria-hidden="true" />
+              <ChevronRight size={13} className="ml-auto shrink-0 transition-transform duration-150 group-open/reply:rotate-90" aria-hidden="true" />
             </summary>
-            <p className="max-h-80 overflow-auto border-t border-hairline/40 px-3 py-2 whitespace-pre-wrap break-words text-ink">{result.more}</p>
+            <p className="max-h-80 overflow-auto border-t border-hairline/40 px-3.5 py-2.5 whitespace-pre-wrap break-words text-ink">{result.more}</p>
           </details>
         )}
       {files}
@@ -53,12 +87,44 @@ export function HandoffChip({ message, bots, title, onClick, threadId }: { messa
   const comm = message.comm;
   if (!comm || !message.tool) return null;
   const withBot = bots.find((bot) => bot.id === comm.withBotId);
+  const inFlight = message.tool.ok === undefined;
+  const failed = message.tool.ok === false;
+  const hasReply = Boolean(handoffResult(message) || message.doneWhen?.trim() || message.attachments?.length);
+  const inline = !hasReply && !failed;
+  const split = inline ? splitInlineHandoffLabel(message.tool.name, comm.withName) : null;
+  const avatar = (
+    <BotAvatar
+      bot={withBot ?? { name: comm.withName, color: comm.withColor }}
+      state={inFlight ? "thinking" : "happy"}
+      size={inline ? 18 : 16}
+      animated={inFlight}
+    />
+  );
   return (
-    <HandoffReply message={message} threadId={threadId}>
-      <button type="button" onClick={onClick} title={title} className={cn("ui-pill", message.tool.ok === false && "text-danger")}>
-        <BotAvatar bot={withBot ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} animated={false} />
-        <span className="max-w-[480px] truncate">{message.tool.name}</span>
-        <ChevronRight size={13} />
+    <HandoffReply message={message} threadId={threadId} inlineCentered={inline}>
+      <button
+        type="button"
+        onClick={onClick}
+        title={title}
+        data-handoff-inline={inline ? "true" : undefined}
+        className={cn(
+          inline ? "grok-handoff-inline" : "ui-pill",
+          failed && "text-danger",
+        )}
+      >
+        {split ? (
+          <>
+            <span className="grok-handoff-verb">{split.verb}</span>
+            {avatar}
+            <span className="grok-handoff-target max-w-[320px] truncate">{split.target}</span>
+          </>
+        ) : (
+          <>
+            {avatar}
+            <span className="max-w-[480px] truncate">{message.tool.name}</span>
+          </>
+        )}
+        <ChevronRight size={13} className={cn("shrink-0", inline && "grok-handoff-chevron")} aria-hidden="true" />
       </button>
     </HandoffReply>
   );

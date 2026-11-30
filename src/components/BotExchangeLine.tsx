@@ -34,6 +34,7 @@ export function BotExchangeLine() {
         const asker = botOf(entry.asker.botId), helper = botOf(entry.helper.botId);
         const label = t("chat.botExchange.open", { asker: entry.asker.name, helper: entry.helper.name });
         const state = lineState(entry);
+        const active = entry.state === "working" || entry.state === "asking";
         return (
           <button
             key={entry.id}
@@ -47,13 +48,13 @@ export function BotExchangeLine() {
               asker: { botId: entry.asker.botId ?? "", name: entry.asker.name, color: asker?.color },
               helper: { botId: entry.helper.botId, name: entry.helper.name, color: helper?.color },
             })}
-            className={cn("pointer-events-auto flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full ps-1.5 pe-3 text-[13px] leading-[18px] text-ink",
+            className={cn("grok-exchange-chip pointer-events-auto flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full ps-1.5 pe-3 text-[13px] leading-[18px] text-ink",
               ELEVATED_FLOAT, ELEVATED_TINT)}
           >
             <Face bot={asker} name={entry.asker.name} />
             <span dir="auto" className="min-w-0 max-w-[160px] truncate font-medium">{entry.asker.name}</span>
-            <ArrowLeftRight size={14} aria-hidden="true" className="shrink-0 text-ink-tertiary" />
-            <Face bot={helper} name={entry.helper.name} />
+            <ArrowLeftRight size={14} aria-hidden="true" className={cn("shrink-0 text-ink-tertiary", active && "grok-exchange-arrows")} />
+            <Face bot={helper} name={entry.helper.name} thinking={active} />
             <span dir="auto" className="min-w-0 max-w-[160px] truncate font-medium">{entry.helper.name}</span>
             <span aria-hidden="true" className="shrink-0 text-ink-tertiary">·</span>
             <span className={cn("shrink-0 tabular-nums", entry.state === "needs-you" ? "font-medium text-ink" : "text-ink-secondary")}>{state}</span>
@@ -64,8 +65,8 @@ export function BotExchangeLine() {
   );
 }
 
-function Face({ bot, name }: { bot: Bot | undefined; name: string }) {
-  if (bot) return <BotAvatar bot={bot} state="happy" size={20} animated={false} />;
+function Face({ bot, name, thinking = false }: { bot: Bot | undefined; name: string; thinking?: boolean }) {
+  if (bot) return <BotAvatar bot={bot} state={thinking ? "thinking" : "happy"} size={20} animated={thinking} />;
   return <InitialsAvatar initials={name.slice(0, 1).toUpperCase()} size={20} />;
 }
 

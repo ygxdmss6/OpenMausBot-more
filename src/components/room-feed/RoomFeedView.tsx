@@ -16,6 +16,7 @@ import { ManageMembersPanel } from "../ManageMembersPanel";
 import { RoomBulletin } from "../RoomBulletin";
 import { RoomChiefAbsent } from "../RoomChiefAbsent";
 import { RoomHeader } from "../RoomHeader";
+import { RoomWorkingBar } from "../RoomWorkingBar";
 import { RoomHoldsBanner } from "../RoomHoldsBanner";
 import { RoomWorkingFolder } from "../RoomWorkingFolder";
 import { roomThreadRowActions } from "../SidebarGroupThreadList";
@@ -207,6 +208,12 @@ export function RoomFeedView({ group }: { group: Group }) {
         {hidden.dir && <JumpToLatestButton up={hidden.dir === "above"} label={t(hidden.dir === "above" ? "room.feed.unreadAbove" : "room.feed.unreadBelow")}
           onClick={hidden.jump} style={{ bottom: composerDock.height }} />}
         <div ref={composerDockRef} className="absolute inset-x-0 bottom-0 z-[2] chat-column-dock">
+          <RoomWorkingBar
+            group={group}
+            members={members}
+            allBots={bots}
+            onOpenBot={(botId) => dispatch({ type: "select", id: botId })}
+          />
           <FeedComposer group={group} members={members} onPending={waiting} onStarted={started} />
         </div>
       </GlassScrollFrame>

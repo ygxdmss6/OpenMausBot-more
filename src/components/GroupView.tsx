@@ -73,9 +73,11 @@ import { DataResultChip } from "./DataResultChip"; import { PublishedPageCard } 
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { dayLabel, localDay } from "@/lib/transcript-derivations";
 import { roomThreadSpeakerId, roomThreadWorking } from "@/lib/room-threads";
+import { collectActiveRoomCollaborations, collectRoomWorkingBots, formatRoomWorkingSummary } from "@/lib/room-working-summary";
 import { RoomQueueList } from "./RoomQueueList";
+import { RoomWorkingBar } from "./RoomWorkingBar";
 import { JumpToLatestButton } from "./JumpToLatestButton";
-import { HandoffChip } from "./HandoffReply"; import { TeammateChip } from "./TeammateChip"; import { useTeammates } from "@/state/team-people";
+import { HandoffChip, splitInlineHandoffLabel } from "./HandoffReply"; import { TeammateChip } from "./TeammateChip"; import { useTeammates } from "@/state/team-people";
 import { RoomWorkingFolder } from "./RoomWorkingFolder";
 import { RoomBulletin } from "./RoomBulletin";
 import { RoomHeader } from "./RoomHeader";
@@ -95,16 +97,36 @@ export const RoomToolChip = memo(function RoomToolChip({ message, roomId, thread
     return <HandoffChip message={message} bots={bots} threadId={threadId} title={t("room.openBot", { name: comm.withName })} onClick={() => openRoomThread(dispatch, comm, store.state().groups)} />;
   }
   if (!comm) return <ToolActivity tool={tool} live={live} source={threadId ? { threadId, messageId: message.id } : undefined} />;
+  const inFlight = tool.ok === undefined;
+  const failed = tool.ok === false;
+  const split = !failed ? splitInlineHandoffLabel(tool.name, comm.withName) : null;
+  const targetAvatar = (
+    <BotAvatar
+      bot={bots.find((b) => b.id === comm.withBotId) ?? { name: comm.withName, color: comm.withColor }}
+      state={inFlight ? "thinking" : "happy"}
+      size={failed ? 16 : 18}
+      animated={inFlight}
+    />
+  );
   return (
-    <div className="flex justify-start">
+    <div className={cn("flex", failed ? "justify-start" : "grok-handoff-inline-wrap justify-center")}>
       <div
         className={cn(
-          "ui-pill",
-          tool.ok === false && "text-danger",
+          failed ? "ui-pill text-danger" : "grok-handoff-inline",
         )}
       >
-        {comm && <BotAvatar bot={bots.find(b => b.id === comm.withBotId) ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} animated={false} />}
-        <span className={cn("max-w-[480px] truncate", !comm && "font-mono")}>{tool.name}</span>
+        {split ? (
+          <>
+            <span className="grok-handoff-verb">{split.verb}</span>
+            {targetAvatar}
+            <span className="grok-handoff-target max-w-[320px] truncate">{split.target}</span>
+          </>
+        ) : (
+          <>
+            {targetAvatar}
+            <span className="max-w-[480px] truncate">{tool.name}</span>
+          </>
+        )}
       </div>
     </div>
   );
@@ -399,6 +421,29 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
     lastGroupMessage?.from?.botId,
   ]);
   const presenceVisible = waiting || popping !== null;
+  const locale = activeLocale();
+  const roomWorkers = useMemo(
+    () => collectRoomWorkingBots(group, members, { excludeSpeaker: live.ended }),
+    [group, members, live.ended],
+  );
+  const roomCollaborations = useMemo(
+    () => collectActiveRoomCollaborations(group.messages, state.bots),
+    [group.messages, state.bots],
+  );
+  const singleSpeakerFinishing = Boolean(
+    speaker &&
+      lastGroupMessage?.role === "bot" &&
+      lastGroupMessage.from?.botId === speaker.id &&
+      lastGroupMessage.kind === "text",
+  );
+  const showDockedWorkingBar =
+    roomWorkers.length >= 2 ||
+    roomCollaborations.length > 0 ||
+    (!presenceVisible && (roomWorkers.length > 0 || (!live.ended && Boolean(group.working))));
+  const singleWorkingLabel =
+    roomWorkers.length === 1
+      ? formatRoomWorkingSummary(roomWorkers, locale, { finishing: singleSpeakerFinishing }) ?? undefined
+      : undefined;
   const announcement = useMemo((): TranscriptSnapshot => {
     const approval = pendingApprovals(group.messages)[0];
     return {
@@ -558,18 +603,21 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
               </button>
             </div>
           )}
-          {(speaker || presenceVisible) && (
+          {(speaker || presenceVisible) && (!showDockedWorkingBar || Boolean(activity?.phrases?.length)) && (
             <TurnPresence
               avatar={
                 <BotAvatar
                   bot={presenceSpeaker ?? { color: "green" }}
                   state={toolInFlight && !awaited ? "working" : "thinking"}
-                  size={36}
+                  size={advancedMode ? 36 : 26}
                   forward={false}
                   lookAround={1}
                   trackPointer={false}
+                  animated
                 />
               }
+              simple={!advancedMode && !activity?.phrases?.length}
+              label={singleWorkingLabel}
               visible={presenceVisible} threadId={group.threadId}
               phrases={activity?.phrases}
               phase={activity?.phase}
@@ -579,7 +627,7 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
               since={speaker ? group.turnStartedAt ?? null : null}
             />
           )}
-          <RoomQueueList group={group} members={members} />
+          {!showDockedWorkingBar && <RoomQueueList group={group} members={members} />}
           {threadSpeaker && !group.dm && members.length > 1 && !group.holds?.[threadSpeaker.id] && (
             <div className="flex justify-start pl-12">
               <button
@@ -604,6 +652,16 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
       )}
 
       <div ref={composerDockRef} className="absolute inset-x-0 bottom-0 z-[2] chat-column-dock">
+      {showDockedWorkingBar && (
+        <RoomWorkingBar
+          group={group}
+          members={members}
+          allBots={state.bots}
+          turnEnded={live.ended}
+          finishing={singleSpeakerFinishing}
+          onOpenBot={(botId) => dispatch({ type: "select", id: botId })}
+        />
+      )}
       <RoomComposer
         key={group.threadId}
         group={group}

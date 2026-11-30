@@ -150,9 +150,9 @@ export function HandoffExchangeView({ exchange: { asker, helper, threadId, id, e
                   <Face speaker={asker} bot={botOf(asker)} />
                   <span dir="auto" className="min-w-0 truncate text-[14px] font-medium leading-5">{asker.name}</span>
                 </button>
-                <ArrowLeftRight size={14} aria-hidden="true" className="shrink-0 text-ink-tertiary" />
+                <ArrowLeftRight size={14} aria-hidden="true" className={cn("shrink-0 text-ink-tertiary", (entry?.state === "working" || entry?.state === "asking") && "grok-exchange-arrows")} />
                 <span className="flex min-w-0 items-center gap-2 py-[4.5px] pl-1">
-                  <Face speaker={helper} bot={botOf(helper)} />
+                  <Face speaker={helper} bot={botOf(helper)} thinking={entry?.state === "working" || entry?.state === "asking"} />
                   <span dir="auto" className="min-w-0 truncate text-[14px] font-medium leading-5">{helper.name}</span>
                 </span>
               </div>
@@ -225,7 +225,7 @@ function sameSpeaker(a: ConversationRow, b: ConversationRow): boolean {
   return a.side === b.side && a.speaker.botId === b.speaker.botId && a.speaker.name === b.speaker.name;
 }
 
-function Face({ speaker, bot }: { speaker: ConversationSpeaker; bot: Bot | undefined }) {
-  if (bot) return <BotAvatar bot={bot} state="happy" size={24} animated={false} />;
+function Face({ speaker, bot, thinking = false }: { speaker: ConversationSpeaker; bot: Bot | undefined; thinking?: boolean }) {
+  if (bot) return <BotAvatar bot={bot} state={thinking ? "thinking" : "happy"} size={24} animated={thinking} />;
   return <InitialsAvatar initials={speaker.name.slice(0, 1).toUpperCase()} size={24} />;
 }

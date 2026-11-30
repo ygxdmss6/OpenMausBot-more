@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/state/store";
-import { HandoffChip } from "./HandoffReply";
+import { HandoffChip, splitInlineHandoffLabel } from "./HandoffReply";
 
 const row = (phase: "request" | "result", output?: string): Message => ({
   id: `h1-${phase}`, role: "bot", kind: "activity", at: 1,
@@ -72,5 +72,24 @@ describe("HandoffChip", () => {
     }
     expect(withFiles(sent)).not.toContain("data-handoff-files");
     expect(render({ ...sent, attachments: undefined })).not.toContain("data-handoff-files");
+  });
+
+  it("places the target mascot inline between Chinese verb and teammate name for Grok-style handoff rows", () => {
+    expect(splitInlineHandoffLabel("已发送给 视频监制", "视频监制")).toEqual({ verb: "发消息给", target: "视频监制" });
+    expect(splitInlineHandoffLabel("Sent to Mira", "Mira")).toBeNull();
+    const zhMessage: Message = {
+      id: "h-zh",
+      role: "bot",
+      kind: "activity",
+      at: 2,
+      comm: { groupId: "g1", threadId: "g1-main", withBotId: "producer", withName: "视频监制", withColor: "orange" },
+      tool: { name: "已发送给 视频监制", ok: true },
+    };
+    const markup = render(zhMessage);
+    expect(markup).toContain('data-handoff-inline="true"');
+    expect(markup).toContain("发消息给");
+    expect(markup).toContain("视频监制");
+    expect(markup.indexOf("发消息给")).toBeLessThan(markup.indexOf("data-geo-mascot"));
+    expect(markup.indexOf("data-geo-mascot")).toBeLessThan(markup.indexOf("视频监制"));
   });
 });
