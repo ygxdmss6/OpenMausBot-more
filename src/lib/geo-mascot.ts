@@ -28,11 +28,11 @@ export const GEO_MASCOT_SHAPES: Record<MascotBodyId, GeoMascotShape> = {
     id: "cursor",
     zh: "云朵团",
     en: "Cloud Blob",
-    // Original soft four-lobe organic cloud pillow — warm, friendly, zero sharp corners
-    path: "M 50 10 C 66 10 75 14 82 22 C 89 30 91 41 90 52 C 89 65 86 76 77 83 C 68 90 57 90 48 89 C 35 89 23 86 16 77 C 9 68 9 55 11 43 C 13 30 18 20 28 14 C 35 10 42 10 50 10 Z",
-    gloss: { cx: 36, cy: 27, rx: 16, ry: 9, rotate: -26 },
-    face: { x: 50, y: 50, scale: 1.0 },
-    halo: { cx: 50, cy: 50, r: 45 },
+    // Original puffy four-lobe organic cloud pillow — unmistakable silhouette even at 22px
+    path: "M 50 11 C 61 11 68 17 70 23 C 78 21 88 27 89 38 C 90 46 86 52 82 55 C 88 60 90 70 84 79 C 78 87 67 88 59 84 C 55 89 45 89 41 84 C 33 88 22 87 16 79 C 10 70 12 60 18 55 C 14 52 10 46 11 38 C 12 27 22 21 30 23 C 32 17 39 11 50 11 Z",
+    gloss: { cx: 38, cy: 29, rx: 14, ry: 7.5, rotate: -24 },
+    face: { x: 50, y: 52, scale: 0.94 },
+    halo: { cx: 50, cy: 52, r: 45 },
   },
   blob: {
     id: "blob",

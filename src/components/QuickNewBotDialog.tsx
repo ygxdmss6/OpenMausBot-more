@@ -264,7 +264,7 @@ export function QuickNewBotHost() {
                 {customColor ? customColor.toUpperCase() : t(MAUS_COLOR_LABEL[color])}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={isZh ? "选择颜色" : "Choose color"}>
+            <div className="flex flex-wrap items-center justify-between gap-1.5" role="radiogroup" aria-label={isZh ? "选择颜色" : "Choose color"}>
               {MAUS_COLOR_NAMES.map((candidate) => {
                 const selected = !customColor && color === candidate;
                 return (
@@ -282,7 +282,7 @@ export function QuickNewBotHost() {
                       previewRef.current?.blink();
                     }}
                     className={cn(
-                      "size-7 rounded-full transition-transform hover:scale-110",
+                      "size-[25px] rounded-full transition-transform hover:scale-110",
                       selected && "ring-2 ring-ink ring-offset-2 ring-offset-panel",
                     )}
                     style={{ background: colorSwatch(candidate) }}
@@ -304,7 +304,7 @@ export function QuickNewBotHost() {
                 aria-label={isZh ? "自定义颜色" : "Custom color"}
                 onClick={() => colorInputRef.current?.click()}
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-full border border-hairline/50 transition-transform hover:scale-110",
+                  "flex size-[25px] items-center justify-center rounded-full border border-hairline/50 transition-transform hover:scale-110",
                   customColor && "ring-2 ring-ink ring-offset-2 ring-offset-panel",
                 )}
                 style={{
