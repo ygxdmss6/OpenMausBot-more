@@ -169,46 +169,49 @@ export function RoomHeader({
   if (simple) {
     const more = members.length - SIMPLE_FACES;
     return (
-      <div {...headerDragProps} className="@container/roomhead px-5 py-3 pl-14 md:pl-5">
-        <div data-roomhead-row className="flex items-center justify-between gap-3">
-          <div data-roomhead-identity className="flex min-w-0 flex-col items-start" style={headerNoDragStyle}>
-            <button
-              type="button"
-              data-room-name
-              onClick={(event) => openRoomPanel(group.id, event.currentTarget)}
-              title={t("room.panel.open")}
-              aria-label={t("room.panel.openAria", { name: group.name })}
-              aria-haspopup="dialog"
-              style={headerNoDragStyle}
-              className="group -mx-2 flex min-w-0 max-w-[calc(100%+1rem)] items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-raised/60 focus-visible:bg-raised/60"
-            >
-              <span className="truncate text-[15px] font-semibold text-ink">{group.name}</span>
-              <ChevronRight size={14} aria-hidden="true" className="-ml-1 w-0 shrink-0 text-ink-secondary opacity-0 transition-[width,margin,opacity] duration-150 group-hover:ml-0 group-hover:w-3.5 group-hover:opacity-100 group-focus-visible:ml-0 group-focus-visible:w-3.5 group-focus-visible:opacity-100" />
-            </button>
-            {group.description && <p className="max-w-full truncate text-[12px] leading-4 text-ink-secondary">{group.description}</p>}
+      <div {...headerDragProps} className="@container/roomhead px-5 py-2.5 pl-14 md:pl-5">
+        <div data-roomhead-row className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-2">
+          <div aria-hidden="true" />
+          <div data-roomhead-identity className="flex min-w-0 flex-col items-center">
+            <div className="grok-roomhead-capsule inline-flex max-w-full items-center gap-1.5 rounded-full py-[4px] pl-[5px] pr-[12px]">
+              <button
+                ref={membersTriggerRef}
+                type="button"
+                data-room-faces
+                onClick={onOpenMembers}
+                title={t("room.members.manage")}
+                aria-label={membersLabel}
+                style={headerNoDragStyle}
+                className="flex shrink-0 items-center rounded-full py-0.5 pl-0.5 pr-1 transition-colors hover:bg-ink/[0.06]"
+              >
+                <span className="flex items-center -space-x-1.5">
+                  {faces.slice(0, SIMPLE_FACES)}
+                  {more > 0 && (
+                    <span className="relative flex h-6 min-w-6 items-center justify-center rounded-full border border-app bg-raised px-1 text-[11px] font-semibold tabular-nums text-ink-secondary">
+                      +{more}
+                    </span>
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-room-name
+                onClick={(event) => openRoomPanel(group.id, event.currentTarget)}
+                title={t("room.panel.open")}
+                aria-label={t("room.panel.openAria", { name: group.name })}
+                aria-haspopup="dialog"
+                style={headerNoDragStyle}
+                className="group flex min-w-0 max-w-full items-center gap-0.5 rounded-full px-1 py-0.5 transition-colors hover:bg-ink/[0.05] focus-visible:bg-ink/[0.06]"
+              >
+                <span className="truncate text-[14.5px] font-semibold tracking-[-0.01em] text-ink">{group.name}</span>
+                <ChevronRight size={13} aria-hidden="true" className="-ml-1 w-0 shrink-0 text-ink-secondary opacity-0 transition-[width,margin,opacity] duration-150 group-hover:ml-0 group-hover:w-3.5 group-hover:opacity-100 group-focus-visible:ml-0 group-focus-visible:w-3.5 group-focus-visible:opacity-100" />
+              </button>
+            </div>
+            {group.description && <p className="mt-1 max-w-full truncate text-[12px] leading-4 text-ink-tertiary">{group.description}</p>}
           </div>
-          <div data-roomhead-controls className="flex shrink-0 items-center gap-1.5">
+          <div data-roomhead-controls className="flex shrink-0 items-center justify-end gap-1.5">
             {!feed && <ThreadPresenceFaces threadId={group.threadId} />}
             {!feed && pinned}
-            <button
-              ref={membersTriggerRef}
-              type="button"
-              data-room-faces
-              onClick={onOpenMembers}
-              title={t("room.members.manage")}
-              aria-label={membersLabel}
-              style={headerNoDragStyle}
-              className="grok-room-faces-pill flex items-center rounded-full py-1 pl-1.5 pr-2 hover:bg-raised/70"
-            >
-              <span className="flex items-center -space-x-1.5">
-                {faces.slice(0, SIMPLE_FACES)}
-                {more > 0 && (
-                  <span className="relative flex h-6 min-w-6 items-center justify-center rounded-full border border-app bg-raised px-1 text-[11px] font-medium tabular-nums text-ink-secondary">
-                    +{more}
-                  </span>
-                )}
-              </span>
-            </button>
           </div>
         </div>
       </div>

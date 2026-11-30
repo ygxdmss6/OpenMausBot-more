@@ -133,9 +133,9 @@ export const RoomToolChip = memo(function RoomToolChip({ message, roomId, thread
 });
 
 /** A text message's speaker; one still streaming names whom it @-mentions as its words arrive. */
-function TextSpeakerLabel({ threadId, message, bot, members, transcript, teammates, locale }: { threadId: string; message: Message; bot?: Bot; members: Bot[]; transcript: Message[]; teammates: Parameters<typeof roomAddressees>[3]; locale: string }) {
+function TextSpeakerLabel({ threadId, message, bot, members, transcript, teammates, dm, locale }: { threadId: string; message: Message; bot?: Bot; members: Bot[]; transcript: Message[]; teammates: Parameters<typeof roomAddressees>[3]; dm: boolean; locale: string }) {
   const m = useLiveRow(threadId, message);
-  return m.from ? <ClusterLabel bot={bot} name={m.from.name} color={m.from.color} to={roomAddressees(m, members, transcript, teammates)} locale={locale} /> : null;
+  return m.from ? <ClusterLabel bot={bot} name={m.from.name} color={m.from.color} to={roomAddressees(m, members, transcript, teammates)} showAvatar={dm} locale={locale} /> : null;
 }
 
 export const Transcript = memo(function Transcript({
@@ -322,7 +322,7 @@ export const Transcript = memo(function Transcript({
             )}
             {divider}
             {m.from && m.kind === "text" && botTextShowsSpeaker(items, i) ? (
-              <TextSpeakerLabel threadId={group.threadId} message={m} bot={memberOf(m.from.botId)} members={members} transcript={transcript} teammates={teammatePeers} locale={locale} />
+              <TextSpeakerLabel threadId={group.threadId} message={m} bot={memberOf(m.from.botId)} members={members} transcript={transcript} teammates={teammatePeers} dm={Boolean(group.dm)} locale={locale} />
             ) : m.from && !user && m.kind !== "text" && newCluster && !(m.kind === "activity" && m.comm) && !laterTextOwns(items, i, m.from.botId, m.at) && (
               <ClusterLabel bot={memberOf(m.from.botId)} name={m.from.name} color={m.from.color} locale={locale} />
             )}

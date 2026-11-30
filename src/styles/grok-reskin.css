@@ -17,52 +17,52 @@
 
 [data-skin="daylight"] {
   --color-app: #ffffff;
-  --color-panel: #f4f5f8;
-  --color-raised: #e8eaef;
-  --color-raised-hover: #dfe2e8;
-  --color-card: #f2f4f7;
-  --color-inset: #ebedf2;
-  --color-control: #e5e8ee;
-  --color-edge: rgb(15 23 42 / 0.08);
-  --color-hairline: rgb(15 23 42 / 0.16);
+  --color-panel: #f5f6f8;
+  --color-raised: #eceef2;
+  --color-raised-hover: #e3e6ec;
+  --color-card: #f2f3f5;
+  --color-inset: #ecedf0;
+  --color-control: #e8eaef;
+  --color-edge: rgb(15 23 42 / 0.07);
+  --color-hairline: rgb(15 23 42 / 0.14);
   --color-ink: #111318;
-  --color-ink-secondary: rgb(17 19 24 / 0.68);
-  --color-ink-tertiary: rgb(17 19 24 / 0.56);
+  --color-ink-secondary: rgb(17 19 24 / 0.64);
+  --color-ink-tertiary: rgb(17 19 24 / 0.48);
   --color-composer: #ffffff;
-  --color-composer-ring: rgb(15 23 42 / 0.11);
+  --color-composer-ring: rgb(15 23 42 / 0.1);
   --color-menu: #ffffff;
-  --color-menu-hover: rgb(15 23 42 / 0.055);
-  --color-menu-active: rgb(15 23 42 / 0.085);
-  --shadow-float: 0 6px 20px -4px rgb(15 23 42 / 0.08),
-    0 2px 6px -2px rgb(15 23 42 / 0.05),
+  --color-menu-hover: rgb(15 23 42 / 0.05);
+  --color-menu-active: rgb(15 23 42 / 0.08);
+  --shadow-float: 0 6px 22px -4px rgb(15 23 42 / 0.09),
+    0 2px 6px -2px rgb(15 23 42 / 0.04),
     0 0 0 0.5px rgb(15 23 42 / 0.06);
-  --shadow-composer: 0 8px 28px -8px rgb(15 23 42 / 0.1),
-    0 2px 8px -2px rgb(15 23 42 / 0.05);
+  --shadow-composer: 0 6px 24px -8px rgb(15 23 42 / 0.09),
+    0 1px 4px -1px rgb(15 23 42 / 0.04);
 }
 
 [data-skin="midnight"] {
-  --color-app: #111318;
-  --color-panel: #0b0c10;
-  --color-raised: #1c1f27;
-  --color-raised-hover: #242833;
-  --color-card: #191c23;
-  --color-inset: #151820;
-  --color-control: #232732;
-  --color-edge: rgb(255 255 255 / 0.075);
-  --color-hairline: rgb(255 255 255 / 0.14);
+  --color-app: #0f1014;
+  --color-panel: #0a0b0e;
+  --color-raised: #1a1d24;
+  --color-raised-hover: #222630;
+  --color-card: #1a1c23;
+  --color-inset: #14161c;
+  --color-control: #21242e;
+  --color-edge: rgb(255 255 255 / 0.07);
+  --color-hairline: rgb(255 255 255 / 0.13);
   --color-ink: #f3f5f8;
-  --color-ink-secondary: rgb(243 245 248 / 0.68);
-  --color-ink-tertiary: rgb(243 245 248 / 0.56);
-  --color-composer: #181b22;
-  --color-composer-ring: rgb(255 255 255 / 0.1);
+  --color-ink-secondary: rgb(243 245 248 / 0.66);
+  --color-ink-tertiary: rgb(243 245 248 / 0.5);
+  --color-composer: #171920;
+  --color-composer-ring: rgb(255 255 255 / 0.095);
   --color-menu: #181b22;
-  --color-menu-hover: rgb(255 255 255 / 0.065);
-  --color-menu-active: rgb(255 255 255 / 0.1);
-  --shadow-float: 0 10px 28px -6px rgb(0 0 0 / 0.45),
+  --color-menu-hover: rgb(255 255 255 / 0.06);
+  --color-menu-active: rgb(255 255 255 / 0.095);
+  --shadow-float: 0 10px 28px -6px rgb(0 0 0 / 0.48),
     0 2px 8px -2px rgb(0 0 0 / 0.3),
-    0 0 0 0.5px rgb(255 255 255 / 0.08);
-  --shadow-composer: 0 12px 32px -8px rgb(0 0 0 / 0.5),
-    0 2px 8px -2px rgb(0 0 0 / 0.32);
+    0 0 0 0.5px rgb(255 255 255 / 0.085);
+  --shadow-composer: 0 10px 30px -8px rgb(0 0 0 / 0.5),
+    0 2px 8px -2px rgb(0 0 0 / 0.28);
 }
 
 /* ── 2. Sidebar Roster Polish ────────────────────────────────────────────── */
@@ -72,7 +72,7 @@
 
 [data-sidebar-bot-row],
 [data-sidebar-group-row] {
-  border-radius: var(--grok-row-radius) !important;
+  border-radius: 14px !important;
   transition:
     background-color 160ms var(--grok-ease-out),
     box-shadow 180ms var(--grok-ease-out),
@@ -83,7 +83,7 @@
 [data-sidebar-bot-row][data-active="true"],
 [data-sidebar-group-row][aria-current="page"],
 [data-sidebar-group-row][data-active="true"] {
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--color-ink) 10%, transparent),
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--color-ink) 9%, transparent),
     0 1px 2px rgb(0 0 0 / 0.04);
 }
 
@@ -91,8 +91,13 @@
 :root[data-skin="daylight"] [data-sidebar-group-row][aria-current="page"] {
   background-color: #ffffff;
   box-shadow:
-    0 1px 3px rgb(15 23 42 / 0.07),
-    0 0 0 0.5px rgb(15 23 42 / 0.07);
+    0 1px 4px rgb(15 23 42 / 0.06),
+    0 0 0 0.5px rgb(15 23 42 / 0.06);
+}
+
+.grok-room-mark {
+  background: color-mix(in srgb, var(--color-ink) 6.5%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
 
 [data-sidebar-top-buttons] button {
@@ -110,11 +115,11 @@
   transform: scale(0.96);
 }
 
-/* ── 3. Chat Header, Bubbles & Composer Depth ────────────────────────────── */
+/* ── 3. Chat Header, Bubbles, Mentions & Composer Depth ──────────────────── */
 [data-look="chat-header"] button,
 [data-model-pill] {
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
   transition:
     background-color 150ms var(--grok-ease-out),
     box-shadow 180ms var(--grok-ease-out),
@@ -128,32 +133,72 @@
 }
 
 [data-look="bot-bubble"][data-chat-bubble="simple"] {
-  border-radius: 18px;
-  padding-inline: 14px;
-  padding-block: 9px;
+  border-radius: 20px;
+  padding-inline: 15px;
+  padding-block: 10px;
+  line-height: 1.56;
 }
 
 :root[data-skin="daylight"] [data-look="bot-bubble"].bubble-finish {
   box-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 0.85),
-    inset 0 0 0 0.5px rgb(15 23 42 / 0.065),
-    0 1px 2px rgb(15 23 42 / 0.03);
+    inset 0 0.5px 0 rgb(255 255 255 / 0.7),
+    0 1px 2px rgb(15 23 42 / 0.025);
 }
 
 :root[data-skin="midnight"] [data-look="bot-bubble"].bubble-finish {
   box-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 0.07),
-    inset 0 0 0 0.5px rgb(255 255 255 / 0.06),
-    0 2px 6px rgb(0 0 0 / 0.22);
+    inset 0 0.5px 0 rgb(255 255 255 / 0.055),
+    0 2px 6px rgb(0 0 0 / 0.2);
 }
 
 [data-look="user-bubble"] {
-  box-shadow: 0 2px 8px -3px rgb(0 0 0 / 0.16);
+  box-shadow: 0 2px 8px -3px rgb(0 0 0 / 0.14);
 }
 
 [data-look="user-bubble"][data-chat-bubble="simple"] {
-  padding-inline: 14px;
-  padding-block: 9px;
+  border-radius: 20px;
+  padding-inline: 15px;
+  padding-block: 10px;
+  line-height: 1.54;
+}
+
+/* Grok-style crisp high-contrast user pill in group chats */
+:root[data-skin="daylight"] [data-room-user-bubble="true"] {
+  background-color: #111318 !important;
+  color: #ffffff !important;
+  --color-ink: #ffffff;
+  --color-ink-secondary: rgb(255 255 255 / 0.78);
+  --color-ink-tertiary: rgb(255 255 255 / 0.6);
+  box-shadow: 0 3px 10px -4px rgb(15 23 42 / 0.28);
+}
+
+:root[data-skin="midnight"] [data-room-user-bubble="true"] {
+  background-color: #f1f3f6 !important;
+  color: #111318 !important;
+  --color-ink: #111318;
+  --color-ink-secondary: rgb(17 19 24 / 0.72);
+  --color-ink-tertiary: rgb(17 19 24 / 0.55);
+  box-shadow: 0 3px 12px -4px rgb(0 0 0 / 0.45);
+}
+
+/* Clean, airy inline @mentions (replaces heavy bordered blocks with Grok-style subtle tint) */
+.mention-highlight {
+  background: color-mix(in srgb, var(--mention-color) 12%, transparent) !important;
+  color: color-mix(in srgb, var(--mention-color) 82%, var(--color-ink)) !important;
+  border-radius: 6px;
+  padding: 0 3px;
+  text-decoration: none !important;
+  font-weight: 500;
+}
+
+:root[data-skin="daylight"] [data-room-user-bubble="true"] .mention-highlight {
+  background: rgb(255 255 255 / 0.16) !important;
+  color: #ffffff !important;
+}
+
+:root[data-skin="midnight"] [data-room-user-bubble="true"] .mention-highlight {
+  background: rgb(17 19 24 / 0.11) !important;
+  color: #111318 !important;
 }
 
 /* Subtle, restrained message entry motion */
@@ -173,84 +218,112 @@
   animation: grok-msg-enter 220ms var(--grok-ease-out) both;
 }
 
-/* Composer pill focus & elevation */
+/* Grok-style calm pill composer (no loud blue focus border) */
 .composer-shell {
-  border-radius: 22px;
+  border-radius: 26px !important;
   transition:
-    box-shadow 200ms var(--grok-ease-out),
-    border-color 200ms var(--grok-ease-out),
+    box-shadow 180ms var(--grok-ease-out),
+    border-color 180ms var(--grok-ease-out),
     background-color 180ms var(--grok-ease-out);
 }
 
 :root[data-skin="daylight"] .composer-shell {
+  background-color: #ffffff;
   box-shadow:
-    0 6px 24px -8px rgb(15 23 42 / 0.1),
-    0 1px 4px rgb(15 23 42 / 0.04),
-    inset 0 0 0 1px rgb(15 23 42 / 0.09);
+    0 4px 20px -6px rgb(15 23 42 / 0.08),
+    0 1px 3px rgb(15 23 42 / 0.04),
+    inset 0 0 0 1px rgb(15 23 42 / 0.09) !important;
 }
 
 :root[data-skin="daylight"] .composer-shell:focus-within {
   box-shadow:
-    0 10px 30px -8px rgb(15 23 42 / 0.13),
-    0 0 0 3px color-mix(in srgb, var(--color-accent) 14%, transparent),
-    inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 42%, rgb(15 23 42 / 0.12));
+    0 8px 28px -8px rgb(15 23 42 / 0.12),
+    0 1px 4px rgb(15 23 42 / 0.05),
+    inset 0 0 0 1px rgb(15 23 42 / 0.2) !important;
 }
 
 :root[data-skin="midnight"] .composer-shell {
+  background-color: #171920;
   box-shadow:
-    0 10px 28px -8px rgb(0 0 0 / 0.45),
-    inset 0 0 0 1px rgb(255 255 255 / 0.1);
+    0 8px 26px -8px rgb(0 0 0 / 0.45),
+    inset 0 0 0 1px rgb(255 255 255 / 0.095) !important;
 }
 
 :root[data-skin="midnight"] .composer-shell:focus-within {
   box-shadow:
-    0 12px 34px -8px rgb(0 0 0 / 0.55),
-    0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent),
-    inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 52%, rgb(255 255 255 / 0.14));
+    0 10px 32px -8px rgb(0 0 0 / 0.56),
+    inset 0 0 0 1px rgb(255 255 255 / 0.2) !important;
 }
 
-/* ── 4. Multi-Bot Group Chat Polish ──────────────────────────────────────── */
+/* ── 4. Multi-Bot Group Chat Polish (Grok Bottom-Left Avatar & Floating Header) */
+.grok-roomhead-capsule {
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  transition: box-shadow 180ms var(--grok-ease-out), background-color 160ms var(--grok-ease-out);
+}
+
+:root[data-skin="daylight"] .grok-roomhead-capsule {
+  background: rgb(255 255 255 / 0.92);
+  box-shadow:
+    0 4px 20px -4px rgb(15 23 42 / 0.1),
+    0 1px 4px rgb(15 23 42 / 0.04),
+    inset 0 0 0 0.5px rgb(15 23 42 / 0.08);
+}
+
+:root[data-skin="midnight"] .grok-roomhead-capsule {
+  background: rgb(26 29 36 / 0.9);
+  box-shadow:
+    0 8px 26px -6px rgb(0 0 0 / 0.52),
+    inset 0 0.5px 0 rgb(255 255 255 / 0.1),
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.08);
+}
+
 .grok-room-speaker {
   display: inline-flex;
   align-items: center;
   padding: 2px 10px 2px 3px;
   border-radius: 9999px;
   background: color-mix(in srgb, var(--room-speaker-accent, var(--color-ink)) 8%, transparent);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--room-speaker-accent, var(--color-ink)) 18%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--room-speaker-accent, var(--color-ink)) 16%, transparent);
   transition: background-color 150ms var(--grok-ease-out);
 }
 
-.grok-room-speaker-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--room-speaker-accent, var(--color-accent));
-  flex-shrink: 0;
-  opacity: 0.9;
+/* Quiet Grok-style sender caption above group bubbles (avatar sits at bubble bottom-left) */
+.grok-room-speaker.grok-room-speaker-quiet {
+  padding-block: 0;
+  padding-inline-end: 4px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
-.grok-room-speaker-to {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 7px;
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-ink) 5%, transparent);
+.grok-room-speaker.grok-room-speaker-quiet .bot-identity {
   font-size: 12px;
+  font-weight: 500;
+  color: var(--color-ink-tertiary);
 }
 
 [data-room-bot-bubble="true"] {
   position: relative;
-  border-inline-start: 2.5px solid color-mix(
-    in srgb,
-    var(--room-speaker-accent, var(--color-accent)) 68%,
-    transparent
-  );
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--room-speaker-accent, var(--color-accent)) 6%, transparent) 0%,
-    transparent 38%
-  );
+  border-radius: 20px 20px 20px 8px !important;
+}
+
+.grok-room-bubble-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Airy group feed cards */
+[data-feed-thread] {
+  border-radius: 16px !important;
+  transition: background-color 150ms var(--grok-ease-out), box-shadow 160ms var(--grok-ease-out);
+}
+
+[data-testid="room-stop-member"] {
+  background: color-mix(in srgb, var(--color-ink) 5%, transparent);
+  border-color: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  color: var(--color-ink-secondary);
 }
 
 [data-room-member-working="true"] {

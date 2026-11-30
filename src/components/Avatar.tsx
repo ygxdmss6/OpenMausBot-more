@@ -220,7 +220,7 @@ export function BotAvatar({ bot, size = 44, label, readable = false, ...mascotPr
     <span
       {...avatarMarks("bot", "picture")}
       data-bot-state={pictureState}
-      data-bot-color={bot.color}
+      data-picture-tone={bot.color}
       data-avatar-working={pictureWorking ? "true" : undefined}
       className="grok-picture-avatar relative block shrink-0 overflow-hidden bg-raised"
       style={{ width: size, height: size, borderRadius: radius }}

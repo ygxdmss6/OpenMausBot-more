@@ -17,6 +17,8 @@ import { useStoreRef } from "@/state/store-ref";
 import { isLiveReply, streamedReply, useLiveRow } from "@/state/live-reply";
 import { useTeammates } from "@/state/team-people";
 import { stripLeakedSystemHarnessMessages } from "../../shared/system-message-guard.ts";
+import { normalizeState } from "@/lib/mascot";
+import { BotAvatar } from "./Avatar";
 import { ThreadRefText } from "./ThreadRefs";
 import { BugReportNote } from "./BugReportNote";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -66,6 +68,27 @@ function sameRow(previous: RoomTextMessageProps, next: RoomTextMessageProps): bo
   const keys = Object.keys(next) as (keyof RoomTextMessageProps)[];
   return keys.length === Object.keys(previous).length && keys.every((key) => key === "members" ? sameMembers(previous.members, next.members) : Object.is(previous[key], next[key]));
 }
+
+const RoomBubbleAvatar = memo(
+  function RoomBubbleAvatar({ bot, name, color }: { bot?: Bot; name: string; color: Bot["color"] }) {
+    return (
+      <span className="grok-room-bubble-avatar mb-0.5 shrink-0" aria-hidden="true">
+        <BotAvatar
+          bot={bot ?? { name, color }}
+          state={normalizeState(bot?.mascotExpression) ?? "happy"}
+          size={22}
+          motion="none"
+          motionKey={0}
+          animated={false}
+        />
+      </span>
+    );
+  },
+  (a, b) =>
+    a.name === b.name &&
+    a.color === b.color &&
+    (a.bot === b.bot || (a.bot !== undefined && b.bot !== undefined && sameDrawnBots([a.bot], [b.bot]))),
+);
 
 /** One text message in a room: drawn again only when its own props or the store slices it shows change, or, while it
  * streams, its words. */
@@ -138,10 +161,14 @@ export const RoomTextMessage = memo(function RoomTextMessage({
       {botText && (speaking || speakReady(tts, speakerBot?.voice, localVoice)) && <SpeakButton text={botText} botId={speakerBot?.id} messageId={m.id} voiceId={speakerBot?.voice} tts={tts} localVoice={localVoice} className={cn(messageActionClass, speaking && "text-accent")} />}
     </MessageActions>
   );
+  const showSideAvatar = !user && !dm && Boolean(m.from);
   return (
     <div {...{ [MESSAGE_ROW]: "" }} data-look={user ? "message-user" : "message-bot"} className={cn("group flex w-full flex-col", user ? "items-end" : "items-start")}>
       {speaker && <div className="mb-0.5 px-1 text-right text-[13px] [overflow-wrap:anywhere] font-semibold text-ink-secondary">{speaker}</div>}
-      <div className={cn("flex w-full items-end gap-1.5", user ? "justify-end" : "justify-start")}>
+      <div className={cn("flex w-full items-end gap-2", user ? "justify-end" : "justify-start")}>
+        {showSideAvatar && m.from && (
+          <RoomBubbleAvatar bot={speakerBot} name={m.from.name} color={m.from.color} />
+        )}
         {user && (
           <MessageActions side="user" menu={[...userMessageMenu({ messageId: m.id, pin }), ...forkAction]} contextItems={replyAndCopy(() => onReply(m), display)}>
             <ReplyAction onReply={() => onReply(m)} />
@@ -152,6 +179,7 @@ export const RoomTextMessage = memo(function RoomTextMessage({
           data-chat-bubble={simple ? "simple" : ""}
           data-look={user ? "user-bubble" : "bot-bubble"}
           data-room-bot-bubble={!user && !dm && !tabled ? "true" : undefined}
+          data-room-user-bubble={user && !dm ? "true" : undefined}
           style={!user && !dm ? ({
             "--room-speaker-accent": speakerBot?.mascotBodyColor ?? (m.from?.color ? `var(--identity-${m.from.color})` : undefined),
           } as CSSProperties) : undefined}
@@ -243,9 +271,11 @@ export const RoomTextMessage = memo(function RoomTextMessage({
           {formatTime(m.at)}
         </span>
       </div>
-      <ReactionChips threadId={threadId} message={m} bots={members} align={user ? "end" : "start"} canReact={canReact} />
-      <ForkLinks kind="group" ownerId={groupId} threadId={threadId} messageId={m.id} phone={phone} />
-      {!user && m.routedBy && <RoutedByLine routedBy={m.routedBy} />}
+      <div className={cn(showSideAvatar && "ps-[30px]")}>
+        <ReactionChips threadId={threadId} message={m} bots={members} align={user ? "end" : "start"} canReact={canReact} />
+        <ForkLinks kind="group" ownerId={groupId} threadId={threadId} messageId={m.id} phone={phone} />
+        {!user && m.routedBy && <RoutedByLine routedBy={m.routedBy} />}
+      </div>
     </div>
   );
 }, sameRow);

@@ -8,7 +8,7 @@ const slotFor = (density: SidebarDensity, large: boolean) => density === "icons"
 
 export function RoomMark({ density, large = false }: { density: SidebarDensity; large?: boolean }) {
   return (
-    <div data-room-mark="" className={cn("flex shrink-0 items-center justify-center", slotFor(density, large))}>
+    <div data-room-mark="" className={cn("grok-room-mark flex shrink-0 items-center justify-center rounded-full", slotFor(density, large))}>
       <Users aria-hidden="true" size={16} className="text-ink-secondary" />
     </div>
   );

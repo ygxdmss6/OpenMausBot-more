@@ -43,11 +43,19 @@ export function HandoffReply({
   const doneWhen = message.doneWhen?.trim();
   const hasFiles = Boolean(threadId && message.attachments?.some((attachment) => attachment.kind !== "audio"));
   if (doneWhen) {
+    const centeredDoneWhen = inlineCentered && !hasFiles;
     return (
-      <div className="grok-handoff-card flex flex-col items-start gap-1">
+      <div className={cn("grok-handoff-card flex flex-col gap-0.5", centeredDoneWhen ? "grok-handoff-inline-wrap items-center" : "items-start")}>
         {children}
         {files}
-        <p data-handoff-done-when className="max-w-[min(38rem,100%)] truncate px-3 text-[12px] text-ink-secondary" title={doneWhen}>
+        <p
+          data-handoff-done-when
+          className={cn(
+            "max-w-[min(36rem,100%)] truncate px-3 text-[11.5px]",
+            centeredDoneWhen ? "text-center text-ink-tertiary" : "text-ink-secondary",
+          )}
+          title={doneWhen}
+        >
           {t("chat.handoffDoneWhen", { criteria: doneWhen })}
         </p>
       </div>

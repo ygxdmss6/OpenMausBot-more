@@ -341,8 +341,8 @@ function GeoMascotAvatarInner(
     >
       <svg
         viewBox="0 0 100 100"
-        width={size}
-        height={size}
+        width={`${size}px`}
+        height={`${size}px`}
         className="geo-mascot-svg"
         role={label ? "img" : undefined}
         aria-label={label || undefined}

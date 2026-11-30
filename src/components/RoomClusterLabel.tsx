@@ -31,6 +31,8 @@ interface ClusterLabelProps {
   name: string;
   color: string;
   to?: readonly RoomAddressee[];
+  /** When false, omits the leading avatar because the bubble beneath renders a bottom-left avatar (Grok style). */
+  showAvatar?: boolean;
   /** Drawn again in a new language. */
   locale?: string;
 }
@@ -40,26 +42,32 @@ const sameAddressees = (a: readonly RoomAddressee[] = [], b: readonly RoomAddres
 
 /** Drawn again only when what it shows changes: a bot's status, words or turn leave it as it is. */
 function sameLabel(a: ClusterLabelProps, b: ClusterLabelProps): boolean {
-  return a.name === b.name && a.color === b.color && a.locale === b.locale && sameAddressees(a.to, b.to)
+  return a.name === b.name && a.color === b.color && a.locale === b.locale && a.showAvatar === b.showAvatar && sameAddressees(a.to, b.to)
     && (a.bot === b.bot || (a.bot !== undefined && b.bot !== undefined && sameDrawnBots([a.bot], [b.bot])));
 }
 
-export const ClusterLabel = memo(function ClusterLabel({ bot, name, color, to = [] }: ClusterLabelProps) {
+export const ClusterLabel = memo(function ClusterLabel({ bot, name, color, to = [], showAvatar = true }: ClusterLabelProps) {
   const accent = speakerAccent(bot, color);
   return (
     <div
-      className="grok-room-speaker mt-2 w-fit flex-wrap gap-x-1.5 gap-y-0.5"
+      data-room-speaker-label={showAvatar ? "pill" : "quiet"}
+      className={cn(
+        "grok-room-speaker mt-2 w-fit flex-wrap gap-x-1.5 gap-y-0.5",
+        !showAvatar && "grok-room-speaker-quiet -mb-1.5 ps-[30px]",
+      )}
       style={accent ? ({ "--room-speaker-accent": accent } as CSSProperties) : undefined}
     >
-      <BotAvatar
-        bot={bot ?? { name, color: color as Bot["color"] }}
-        state={normalizeState(bot?.mascotExpression) ?? "happy"}
-        size={22}
-        motion="none"
-        motionKey={0}
-        animated={false}
-        readable={isPaletteColor(color)}
-      />
+      {showAvatar && (
+        <BotAvatar
+          bot={bot ?? { name, color: color as Bot["color"] }}
+          state={normalizeState(bot?.mascotExpression) ?? "happy"}
+          size={20}
+          motion="none"
+          motionKey={0}
+          animated={false}
+          readable={isPaletteColor(color)}
+        />
+      )}
       <Name name={name} color={color} />
       {to.length > 0 && (
         <>

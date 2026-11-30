@@ -28,8 +28,9 @@ export function ThreadChip({ message, threadId }: { message: Message; threadId?:
   const handoff = message.handoff, ended = handoff?.state === "done" || handoff?.state === "failed";
   const active = handoff?.state === "working" || handoff?.state === "claimed" || tool.ok === undefined;
   const failed = tool.ok === false || handoff?.state === "failed";
-  const hasBody = Boolean(handoffResult(message) || message.doneWhen?.trim() || message.attachments?.length);
-  const inline = !hasBody && !failed;
+  const hasAttachments = Boolean(threadId && message.attachments?.some((attachment) => attachment.kind !== "audio"));
+  const hasReply = Boolean(handoffResult(message));
+  const inline = !hasReply && !hasAttachments && !failed;
   const isZh = activeLocale().startsWith("zh");
   const workThread = bot && ref.threadId !== bot.threadId && (bot.tasks ?? []).some((task) => task.threadId === ref.threadId);
   const exchange = openExchange && !direct && asker && bot && asker.botId !== bot.id && workThread
