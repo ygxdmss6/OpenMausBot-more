@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { GitBranch, Wrench } from "lucide-react";
 import { api, useStore, formatTime } from "@/state/store";
 import { BotAvatar } from "./Avatar";
+import { RoomAvatar } from "./RoomAvatar";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
@@ -58,6 +59,10 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
       {hits && hits.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("search.noMatch", { query: q })}</div>}
       {hits?.map((hit) => {
         const bot = hit.botId ? state.bots.find((b) => b.id === hit.botId) : undefined;
+        const group = hit.groupId ? state.groups.find((g) => g.id === hit.groupId) : undefined;
+        const roomMembers = group
+          ? group.memberIds.map((id) => state.bots.find((b) => b.id === id)).filter((b): b is (typeof state.bots)[number] => Boolean(b))
+          : [];
         const before = hit.snippet.slice(0, hit.matchStart);
         const match = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
         const after = hit.snippet.slice(hit.matchStart + hit.matchLength);
@@ -69,6 +74,8 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
           >
             {bot ? (
               <BotAvatar bot={bot} state="idle" size={26} animated={false} />
+            ) : group ? (
+              <RoomAvatar group={group} members={roomMembers} size={26} />
             ) : (
               <span className="flex size-[26px] shrink-0 items-center justify-center rounded-full bg-raised text-[11px] text-ink-secondary">#</span>
             )}

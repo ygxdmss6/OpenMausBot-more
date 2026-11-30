@@ -12377,5 +12377,17 @@
   "server.github.card.clone": "{bot} 无法克隆 {repo}：GitHub 未连接。",
   "server.github.card.fetch": "{bot} 无法从 {repo} 拉取：GitHub 未连接。",
   "server.github.card.description": "连接 GitHub 后，{bot} 就能把工作推送到你的仓库。",
-  "server.github.card.connectInApps": "请在电脑上的应用中通过此卡片连接 GitHub，或在“应用”中连接。"
+  "server.github.card.connectInApps": "请在电脑上的应用中通过此卡片连接 GitHub，或在“应用”中连接。",
+  "room.avatar.alt": "{name} 群聊头像",
+  "room.avatar.edit": "群聊头像",
+  "room.avatar.customLabel": "自定义群聊头像",
+  "room.avatar.customHint": "会在群聊列表、顶栏和群详情中显示。",
+  "room.avatar.defaultLabel": "默认机器人头像集合",
+  "room.avatar.defaultHint": "未上传时默认展示群内机器人头像集合（最多 6 个）。",
+  "room.avatar.changeDrop": "点击或拖入新图片以更换头像",
+  "room.avatar.useDefault": "恢复默认机器人头像集合",
+  "room.avatar.uploadUnusable": "无法将这张图片保存为群聊头像。",
+  "room.avatar.uploadOptional": "上传群头像",
+  "room.avatar.remove": "恢复默认",
+  "sidebar.room.changeAvatar": "更换群头像"
 }

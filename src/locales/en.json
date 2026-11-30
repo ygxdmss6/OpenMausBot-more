@@ -12377,5 +12377,17 @@
   "server.github.card.clone": "{bot} couldn't clone {repo}: GitHub isn't connected.",
   "server.github.card.fetch": "{bot} couldn't fetch from {repo}: GitHub isn't connected.",
   "server.github.card.description": "Connect GitHub so {bot} can push its work to your repositories.",
-  "server.github.card.connectInApps": "Connect GitHub from this card in the app on your computer, or in Apps."
+  "server.github.card.connectInApps": "Connect GitHub from this card in the app on your computer, or in Apps.",
+  "room.avatar.alt": "{name} group avatar",
+  "room.avatar.edit": "Group avatar",
+  "room.avatar.customLabel": "Custom group avatar",
+  "room.avatar.customHint": "Shown in the sidebar, header, and group details.",
+  "room.avatar.defaultLabel": "Member avatar collage",
+  "room.avatar.defaultHint": "Shows up to 6 bots in this group by default.",
+  "room.avatar.changeDrop": "Click or drop a new image to replace",
+  "room.avatar.useDefault": "Use member avatars instead",
+  "room.avatar.uploadUnusable": "That image could not be stored as a group avatar.",
+  "room.avatar.uploadOptional": "Upload avatar",
+  "room.avatar.remove": "Reset",
+  "sidebar.room.changeAvatar": "Change group avatar"
 }

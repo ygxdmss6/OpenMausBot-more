@@ -5,6 +5,7 @@ import type { AppState, Group } from "@/state/store";
 const watchers = new Set<() => void>();
 let openGroupId: string | null = null;
 let opener: HTMLElement | null = null;
+let pendingAvatarEditGroupId: string | null = null;
 
 function publish(next: string | null) {
   if (next === openGroupId) return;
@@ -12,15 +13,30 @@ function publish(next: string | null) {
   for (const watch of Array.from(watchers)) watch();
 }
 
-export function openRoomPanel(groupId: string, from?: HTMLElement | null): void {
+export function openRoomPanel(groupId: string, from?: HTMLElement | null, options?: { editAvatar?: boolean }): void {
   opener = from ?? null;
+  const shouldEditAvatar = Boolean(options?.editAvatar);
+  pendingAvatarEditGroupId = shouldEditAvatar ? groupId : null;
+  if (groupId === openGroupId) {
+    if (shouldEditAvatar) {
+      for (const watch of Array.from(watchers)) watch();
+    }
+    return;
+  }
   publish(groupId);
+}
+
+export function consumeRoomPanelEditAvatar(groupId: string): boolean {
+  if (pendingAvatarEditGroupId !== groupId) return false;
+  pendingAvatarEditGroupId = null;
+  return true;
 }
 
 /** `refocus` hands focus back to what opened the panel, for a close the person asked for. */
 export function closeRoomPanel({ refocus = false }: { refocus?: boolean } = {}): void {
   const returnTo = opener;
   opener = null;
+  pendingAvatarEditGroupId = null;
   publish(null);
   if (refocus && returnTo?.isConnected) returnTo.focus();
 }

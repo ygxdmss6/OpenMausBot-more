@@ -257,3 +257,26 @@ describe("Escape", () => {
     expect(document.activeElement).toBe(opener);
   });
 });
+
+describe("Group avatar", () => {
+  it("opens the avatar editor and resets a custom avatar back to the default collage", async () => {
+    render(room({ avatarUrl: "/api/attachments/team-photo.png" }));
+    expect($('[data-room-avatar="picture"] img')?.getAttribute("src")).toBe("/api/attachments/team-photo.png");
+    click($("[data-room-panel-avatar]"));
+    expect($("[data-room-avatar-editor]")).not.toBeNull();
+    click($("[data-room-avatar-reset]"));
+    expect(patches()).toEqual([{ type: "patchGroup", groupId: "desk", patch: { avatarUrl: null } }]);
+    expect($("[data-room-avatar-editor]")).toBeNull();
+  });
+
+  it("closes the avatar editor on Escape before closing the panel", async () => {
+    render(room());
+    click($("[data-room-panel-avatar]"));
+    await settle();
+    expect($("[data-room-avatar-editor]")).not.toBeNull();
+    press($("[data-room-avatar-drop]"), "Escape");
+    await settle();
+    expect($("[data-room-avatar-editor]")).toBeNull();
+    expect(seen.open).toBe("desk");
+  });
+});

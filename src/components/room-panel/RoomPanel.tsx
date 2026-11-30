@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, FileText, Folder, MessagesSquare, Users, X } from "lucide-react";
+import { Camera, ChevronRight, FileText, Folder, MessagesSquare, Pencil, Users, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { closeRoomPanel } from "@/lib/room-panel";
+import { closeRoomPanel, consumeRoomPanelEditAvatar, useRoomPanel } from "@/lib/room-panel";
 import { responderShortLabel } from "@/lib/room-responder";
 import type { LocaleKey } from "@/locales";
 import { useStore, type Bot, type Group } from "@/state/store";
-import { BotAvatar } from "../Avatar";
 import { useCaptionChrome } from "../DesktopCapabilities";
 import { ManageMembersPanel } from "../ManageMembersPanel";
+import { RoomAvatar } from "../RoomAvatar";
 import { useBulletinEditor } from "../RoomBulletin";
 import { RoomMoreMenu } from "../RoomMoreMenu";
 import { RoomWorkingFolder, roomWorkingFolder } from "../RoomWorkingFolder";
 import { buttonCls, Card, ColRow, NavRow, PageHeader, roundButtonCls, rowCls, RowText } from "../bot-panel/rows";
 import { sidePanelCls } from "../bot-panel/side-panel";
 import { ResponderPage } from "./ResponderPage";
+import { RoomAvatarEditorCard } from "./RoomAvatarEditorCard";
 
 type RoomPage = "responder" | "folder";
 
@@ -25,14 +26,50 @@ const PAGES: Record<RoomPage, { title: LocaleKey; intro: LocaleKey }> = {
   folder: { title: "room.folder.title", intro: "room.folder.detail" },
 };
 
-function RoomHero({ group, members }: { group: Group; members: Bot[] }) {
+function RoomHero({
+  group,
+  members,
+  editorOpen,
+  onToggleEditor,
+}: {
+  group: Group;
+  members: Bot[];
+  editorOpen: boolean;
+  onToggleEditor: () => void;
+}) {
   return (
     <div className="flex flex-col items-center text-center">
-      <div data-room-panel-faces className="mt-0.5 flex -space-x-3">
-        {members.slice(0, 3).map((member) => (
-          <BotAvatar key={member.id} bot={member} state="happy" size={52} animated={false} />
-        ))}
-      </div>
+      <button
+        type="button"
+        data-room-panel-avatar=""
+        aria-label={t("room.avatar.edit")}
+        aria-expanded={editorOpen}
+        onClick={onToggleEditor}
+        className="group relative mt-0.5 rounded-[18px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
+      >
+        <div data-room-panel-faces="">
+          <RoomAvatar group={group} members={members} size={68} />
+        </div>
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center rounded-[18px] bg-black/0 text-white opacity-0 transition-[opacity,background-color] group-hover:bg-black/40 group-hover:opacity-100 group-focus-visible:bg-black/40 group-focus-visible:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
+        >
+          <Pencil size={20} />
+        </span>
+        <span
+          aria-hidden="true"
+          data-panel-avatar-cam=""
+          className="grok-avatar-cam-badge absolute -bottom-0.5 -right-0.5 flex size-[22px] items-center justify-center rounded-full bg-raised text-ink-secondary ring-[2.5px] ring-app transition-transform group-hover:scale-105 group-hover:text-ink"
+        >
+          <Camera size={11} />
+        </span>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 top-[calc(100%+4px)] z-10 -translate-x-1/2 whitespace-nowrap rounded-md border border-hairline bg-menu px-[7px] py-0.5 text-[12px] text-ink opacity-0 transition-opacity group-hover:opacity-100"
+        >
+          {t("room.avatar.edit")}
+        </span>
+      </button>
       <h2 id="room-panel-title" className="mt-2.5 max-w-full truncate px-1.5 text-[18px] font-semibold text-ink">{group.name}</h2>
       {group.description && <p className="mt-px line-clamp-2 max-w-full text-[13px] text-ink-secondary">{group.description}</p>}
     </div>
@@ -114,10 +151,12 @@ function InstructionsRow({ group }: { group: Group }) {
 }
 
 export function RoomPanel({ group, overlay = false }: { group: Group; overlay?: boolean }) {
-  const { state } = useStore();
+  const { state, dispatch } = useStore();
   const { dragProps } = useCaptionChrome();
+  const openPanelId = useRoomPanel();
   const [page, setPage] = useState<RoomPage | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [avatarEditorOpen, setAvatarEditorOpen] = useState(() => consumeRoomPanelEditAvatar(group.id));
   const dialogRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const membersRowRef = useRef<HTMLButtonElement>(null);
@@ -129,7 +168,26 @@ export function RoomPanel({ group, overlay = false }: { group: Group; overlay?: 
   const folder = roomWorkingFolder(group);
   const closeMembers = useCallback(() => setMembersOpen(false), []);
 
+  useEffect(() => {
+    if (openPanelId === group.id && consumeRoomPanelEditAvatar(group.id)) {
+      setPage(null);
+      setAvatarEditorOpen(true);
+    }
+  }, [openPanelId, group.id]);
+
+  useEffect(() => {
+    if (!avatarEditorOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest("[data-room-avatar-editor]") || event.target.closest("[data-room-panel-avatar]")) return;
+      setAvatarEditorOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [avatarEditorOpen]);
+
   const openPage = (next: RoomPage) => {
+    setAvatarEditorOpen(false);
     setPage(next);
     bodyRef.current?.scrollTo({ top: 0 });
   };
@@ -163,10 +221,23 @@ export function RoomPanel({ group, overlay = false }: { group: Group; overlay?: 
   }, []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Escape" || event.defaultPrevented || page === null) return;
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (avatarEditorOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setAvatarEditorOpen(false);
+      bodyRef.current?.querySelector<HTMLElement>("[data-room-panel-avatar]")?.focus();
+      return;
+    }
+    if (page === null) return;
     event.preventDefault();
     event.stopPropagation();
     back();
+  };
+
+  const handleAvatarChange = (avatarUrl: string | null) => {
+    dispatch({ type: "patchGroup", groupId: group.id, patch: { avatarUrl } });
+    setAvatarEditorOpen(false);
   };
 
   return (
@@ -190,7 +261,23 @@ export function RoomPanel({ group, overlay = false }: { group: Group; overlay?: 
         <div ref={bodyRef} className="@container relative min-h-0 flex-1 overflow-y-auto px-5 pb-7">
           {page === null ? (
             <>
-              <RoomHero group={group} members={members} />
+              <RoomHero
+                group={group}
+                members={members}
+                editorOpen={avatarEditorOpen}
+                onToggleEditor={() => setAvatarEditorOpen((open) => !open)}
+              />
+              {avatarEditorOpen && (
+                <RoomAvatarEditorCard
+                  group={group}
+                  members={members}
+                  onChange={handleAvatarChange}
+                  onClose={() => {
+                    setAvatarEditorOpen(false);
+                    bodyRef.current?.querySelector<HTMLElement>("[data-room-panel-avatar]")?.focus();
+                  }}
+                />
+              )}
               <Card>
                 <NavRow
                   data-panel-page="responder"

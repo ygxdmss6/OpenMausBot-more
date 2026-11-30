@@ -38,11 +38,19 @@ export function patchedGroups(groups: Group[], group: GroupPatch): Group[] {
   const patch = shown && !group.messages && typeof group.threadId === "string" && group.threadId !== shown.threadId
     ? roomFieldsOnly(group)
     : group;
-  if (!shown) return [{ ...(patch.description === null ? { ...patch, description: undefined } : patch) as Group, messages: patch.messages ?? [] }, ...groups];
+  if (!shown) {
+    const normalized = {
+      ...patch,
+      ...(patch.description === null ? { description: undefined } : {}),
+      ...(patch.avatarUrl === null ? { avatarUrl: undefined } : {}),
+    } as Group;
+    return [{ ...normalized, messages: patch.messages ?? [] }, ...groups];
+  }
   return groups.map((g) => (g.id === patch.id ? {
     ...g, ...patch,
     section: typeof patch.threadId === "string" || Object.hasOwn(patch, "section") ? patch.section : g.section,
     description: Object.hasOwn(patch, "description") ? (patch.description ?? undefined) : g.description,
+    avatarUrl: Object.hasOwn(patch, "avatarUrl") ? (patch.avatarUrl ?? undefined) : g.avatarUrl,
     tasks: patch.tasks ? mergeTaskStamps(g.tasks, patch.tasks) : g.tasks,
     turnTimeoutMinutes: Object.hasOwn(patch, "turnTimeoutMinutes") ? (patch.turnTimeoutMinutes ?? undefined) : g.turnTimeoutMinutes,
     messages: patch.messages ?? g.messages,

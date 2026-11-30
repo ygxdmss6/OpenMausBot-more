@@ -114,6 +114,14 @@ describe("the room header in Simple mode", () => {
     expect(header(markup)).not.toContain("data-room-name");
   });
 
+  it("shows the custom uploaded group avatar inside the simple header capsule", () => {
+    const head = header(view(room({ avatarUrl: "/api/attachments/team-logo.png" })));
+    expect(head).toContain('data-room-avatar="picture"');
+    expect(head).toContain('/api/attachments/team-logo.png');
+    expect(head).toContain("data-room-name=");
+    expect(head).toContain("data-room-faces=");
+  });
+
   it("gives a room an older app left without setup the same calm header", () => {
     const markup = view(room({ setupCompletedAt: null, setupSkippedAt: null }));
     expect(header(markup)).toContain("data-room-name");

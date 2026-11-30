@@ -1,5 +1,5 @@
-import type { RefObject } from "react";
-import { ChevronRight, Pause, Plus, Search } from "lucide-react";
+import { useEffect, useState, type RefObject } from "react";
+import { ChevronRight, Pause, Plus, Search, Users } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { roomContextWarnings } from "@/lib/context-warning";
@@ -7,13 +7,15 @@ import { effectiveDefaultResponder, jevRoomRoutingOn } from "@/lib/group-routing
 import { t } from "@/lib/i18n";
 import { normalizeState } from "@/lib/mascot";
 import { effectivePlace, placeLabelKey } from "@/lib/place";
-import { openRoomPanel } from "@/lib/room-panel";
+import { closeRoomPanel, consumeRoomPanelEditAvatar, openRoomPanel, useRoomPanel } from "@/lib/room-panel";
 import { chosenResponder, responderChoice, responderTitle } from "@/lib/room-responder";
 import { busyPlaceOf, roomSpeakerIds } from "@/lib/room-threads";
 import { formatTokens } from "@/lib/usage";
 import { useStore, type Bot, type Group } from "@/state/store";
 import type { RoomQueueEntry } from "../../shared/wire";
 import { BotAvatar } from "./Avatar";
+import { RoomAvatar, validRoomAvatarUrl } from "./RoomAvatar";
+import { RoomAvatarEditorCard } from "./room-panel/RoomAvatarEditorCard";
 import { RoomContextBadge } from "./ContextWarning";
 import { ConversationTurnLimit } from "./ConversationTurnLimit";
 import { useCaptionChrome } from "./DesktopCapabilities";
@@ -154,7 +156,34 @@ export function RoomHeader({
 }) {
   const { dragProps: headerDragProps, noDragStyle: headerNoDragStyle } = useCaptionChrome();
   const { state, dispatch } = useStore();
+  const openPanelId = useRoomPanel();
+  const [avatarEditorOpen, setAvatarEditorOpen] = useState(false);
   const faces = memberMauses(group, members, busyPlaceOf(state.groups, state.bots));
+  const hasCustomAvatar = Boolean(validRoomAvatarUrl(group.avatarUrl));
+
+  useEffect(() => {
+    setAvatarEditorOpen(false);
+  }, [group.id, simple]);
+
+  useEffect(() => {
+    if (simple || group.dm || remoteClient) return;
+    if (openPanelId === group.id && consumeRoomPanelEditAvatar(group.id)) {
+      closeRoomPanel();
+      setAvatarEditorOpen(true);
+    }
+  }, [openPanelId, group.id, group.dm, remoteClient, simple]);
+
+  useEffect(() => {
+    if (!avatarEditorOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest("[data-room-avatar-editor]") || event.target.closest("[data-room-header-avatar]")) return;
+      setAvatarEditorOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [avatarEditorOpen]);
+
   const pinned = (
     <PinnedMessagesMenu
       pins={pinnedPreview(group.messages, group.pinnedMessageId, t("room.aBot"), false)}
@@ -174,38 +203,73 @@ export function RoomHeader({
           <div aria-hidden="true" />
           <div data-roomhead-identity className="flex min-w-0 flex-col items-center">
             <div className="grok-roomhead-capsule inline-flex max-w-full items-center gap-1.5 rounded-full py-[4px] pl-[5px] pr-[12px]">
-              <button
-                ref={membersTriggerRef}
-                type="button"
-                data-room-faces
-                onClick={onOpenMembers}
-                title={t("room.members.manage")}
-                aria-label={membersLabel}
-                style={headerNoDragStyle}
-                className="flex shrink-0 items-center rounded-full py-0.5 pl-0.5 pr-1 transition-colors hover:bg-ink/[0.06]"
-              >
-                <span className="flex items-center -space-x-1.5">
-                  {faces.slice(0, SIMPLE_FACES)}
-                  {more > 0 && (
-                    <span className="relative flex h-6 min-w-6 items-center justify-center rounded-full border border-app bg-raised px-1 text-[11px] font-semibold tabular-nums text-ink-secondary">
-                      +{more}
+              {hasCustomAvatar ? (
+                <>
+                  <button
+                    type="button"
+                    data-room-name
+                    onClick={(event) => openRoomPanel(group.id, event.currentTarget)}
+                    title={t("room.panel.open")}
+                    aria-label={t("room.panel.openAria", { name: group.name })}
+                    aria-haspopup="dialog"
+                    style={headerNoDragStyle}
+                    className="group flex min-w-0 max-w-full items-center gap-2 rounded-full py-0.5 pl-0.5 pr-1 transition-colors hover:bg-ink/[0.05] focus-visible:bg-ink/[0.06]"
+                  >
+                    <RoomAvatar group={group} members={members} size={26} working={Boolean(group.working)} />
+                    <span className="truncate text-[14.5px] font-semibold tracking-[-0.01em] text-ink">{group.name}</span>
+                    <ChevronRight size={13} aria-hidden="true" className="-ml-1 w-0 shrink-0 text-ink-secondary opacity-0 transition-[width,margin,opacity] duration-150 group-hover:ml-0 group-hover:w-3.5 group-hover:opacity-100 group-focus-visible:ml-0 group-focus-visible:w-3.5 group-focus-visible:opacity-100" />
+                  </button>
+                  <button
+                    ref={membersTriggerRef}
+                    type="button"
+                    data-room-faces
+                    onClick={onOpenMembers}
+                    title={t("room.members.manage")}
+                    aria-label={membersLabel}
+                    style={headerNoDragStyle}
+                    className="relative flex shrink-0 items-center gap-1 rounded-full bg-ink/[0.05] px-2 py-1 text-[11.5px] font-medium tabular-nums text-ink-secondary transition-colors hover:bg-ink/[0.09] hover:text-ink"
+                  >
+                    <Users size={11} aria-hidden="true" />
+                    <span>{members.length}</span>
+                    {Boolean(group.working) && <span className="size-1.5 rounded-full bg-accent" />}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    ref={membersTriggerRef}
+                    type="button"
+                    data-room-faces
+                    onClick={onOpenMembers}
+                    title={t("room.members.manage")}
+                    aria-label={membersLabel}
+                    style={headerNoDragStyle}
+                    className="flex shrink-0 items-center rounded-full py-0.5 pl-0.5 pr-1 transition-colors hover:bg-ink/[0.06]"
+                  >
+                    <span className="flex items-center -space-x-1.5">
+                      {faces.slice(0, SIMPLE_FACES)}
+                      {more > 0 && (
+                        <span className="relative flex h-6 min-w-6 items-center justify-center rounded-full border border-app bg-raised px-1 text-[11px] font-semibold tabular-nums text-ink-secondary">
+                          +{more}
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-room-name
-                onClick={(event) => openRoomPanel(group.id, event.currentTarget)}
-                title={t("room.panel.open")}
-                aria-label={t("room.panel.openAria", { name: group.name })}
-                aria-haspopup="dialog"
-                style={headerNoDragStyle}
-                className="group flex min-w-0 max-w-full items-center gap-0.5 rounded-full px-1 py-0.5 transition-colors hover:bg-ink/[0.05] focus-visible:bg-ink/[0.06]"
-              >
-                <span className="truncate text-[14.5px] font-semibold tracking-[-0.01em] text-ink">{group.name}</span>
-                <ChevronRight size={13} aria-hidden="true" className="-ml-1 w-0 shrink-0 text-ink-secondary opacity-0 transition-[width,margin,opacity] duration-150 group-hover:ml-0 group-hover:w-3.5 group-hover:opacity-100 group-focus-visible:ml-0 group-focus-visible:w-3.5 group-focus-visible:opacity-100" />
-              </button>
+                  </button>
+                  <button
+                    type="button"
+                    data-room-name
+                    onClick={(event) => openRoomPanel(group.id, event.currentTarget)}
+                    title={t("room.panel.open")}
+                    aria-label={t("room.panel.openAria", { name: group.name })}
+                    aria-haspopup="dialog"
+                    style={headerNoDragStyle}
+                    className="group flex min-w-0 max-w-full items-center gap-0.5 rounded-full px-1 py-0.5 transition-colors hover:bg-ink/[0.05] focus-visible:bg-ink/[0.06]"
+                  >
+                    <span className="truncate text-[14.5px] font-semibold tracking-[-0.01em] text-ink">{group.name}</span>
+                    <ChevronRight size={13} aria-hidden="true" className="-ml-1 w-0 shrink-0 text-ink-secondary opacity-0 transition-[width,margin,opacity] duration-150 group-hover:ml-0 group-hover:w-3.5 group-hover:opacity-100 group-focus-visible:ml-0 group-focus-visible:w-3.5 group-focus-visible:opacity-100" />
+                  </button>
+                </>
+              )}
             </div>
             {group.description && <p className="mt-1 max-w-full truncate text-[12px] leading-4 text-ink-tertiary">{group.description}</p>}
           </div>
@@ -227,7 +291,41 @@ export function RoomHeader({
         )}
       >
         <div data-roomhead-row className="flex items-center justify-between @max-3xl/roomhead:flex-wrap @max-3xl/roomhead:gap-y-1">
-        <div data-roomhead-identity className="flex min-w-0 items-center gap-2 @max-3xl/roomhead:basis-full" style={headerNoDragStyle}>
+        <div data-roomhead-identity className="relative flex min-w-0 items-center gap-2.5 @max-3xl/roomhead:basis-full" style={headerNoDragStyle}>
+          {!group.dm && (
+            remoteClient ? (
+              <RoomAvatar group={group} members={members} size={30} working={Boolean(group.working)} />
+            ) : (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  data-room-header-avatar=""
+                  onClick={() => setAvatarEditorOpen((open) => !open)}
+                  title={t("room.avatar.edit")}
+                  aria-label={t("room.avatar.edit")}
+                  aria-expanded={avatarEditorOpen}
+                  className="flex shrink-0 rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
+                >
+                  <RoomAvatar group={group} members={members} size={30} working={Boolean(group.working)} />
+                </button>
+                {avatarEditorOpen && (
+                  <div className="absolute left-0 top-10 z-40 w-[300px] max-w-[calc(100vw-2rem)]">
+                    <div className="relative [&>[data-room-avatar-editor]]:static [&>[data-room-avatar-editor]]:inset-x-auto [&>[data-room-avatar-editor]]:top-auto">
+                      <RoomAvatarEditorCard
+                        group={group}
+                        members={members}
+                        onChange={(avatarUrl) => {
+                          dispatch({ type: "patchGroup", groupId: group.id, patch: { avatarUrl } });
+                          setAvatarEditorOpen(false);
+                        }}
+                        onClose={() => setAvatarEditorOpen(false)}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          )}
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="truncate text-[15px] font-semibold text-ink">{group.name}</span>

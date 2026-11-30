@@ -10582,5 +10582,17 @@
   "server.github.card.description": "連線 GitHub 後，{bot} 就能把工作推送到你的儲存庫。",
   "server.github.card.connectInApps": "請在電腦上的應用程式中透過此卡片連線 GitHub，或在「應用程式」中連線。",
   "githubSignIn.title": "GitHub 登入",
-  "githubSignIn.tokenPlaceholder": "github_pat_…"
+  "githubSignIn.tokenPlaceholder": "github_pat_…",
+  "room.avatar.alt": "{name} 群組頭像",
+  "room.avatar.edit": "群組頭像",
+  "room.avatar.customLabel": "自訂群組頭像",
+  "room.avatar.customHint": "會在群組列表、頂欄與群組詳情中顯示。",
+  "room.avatar.defaultLabel": "預設機器人頭像集合",
+  "room.avatar.defaultHint": "未上傳時預設顯示群組內機器人頭像集合（最多 6 個）。",
+  "room.avatar.changeDrop": "點擊或拖曳新圖片以更換頭像",
+  "room.avatar.useDefault": "恢復預設機器人頭像集合",
+  "room.avatar.uploadUnusable": "無法將這張圖片儲存為群組頭像。",
+  "room.avatar.uploadOptional": "上傳群組頭像",
+  "room.avatar.remove": "恢復預設",
+  "sidebar.room.changeAvatar": "更換群組頭像"
 }

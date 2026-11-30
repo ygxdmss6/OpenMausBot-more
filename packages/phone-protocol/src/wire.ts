@@ -855,6 +855,9 @@ export interface WireGroup {
    * the bulletin (long-form instructions) and any member bot's title.
    * null = explicitly cleared, so a client's shallow merge drops a stale value. */
   description?: string | null;
+  /** Optional custom room avatar stored under /api/attachments/<id>.<ext>.
+   * null = explicitly cleared, so a client's shallow merge drops a stale value. */
+  avatarUrl?: string | null;
   unread: boolean;
   /** The newest message on screen the last time the person read this
    * conversation. The New divider goes after it. */

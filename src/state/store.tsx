@@ -171,6 +171,7 @@ export interface Group extends Pick<WireGroup, "memberContext" | "queue" | "chie
   defaultResponder: GroupDefaultResponder;
   bulletin: string;
   description?: string;
+  avatarUrl?: string | null;
   unread: boolean;
   lastReadMessageId?: string;
   createdAt: number;
@@ -624,7 +625,7 @@ export type Action =
       heldAtStart: readonly Message[];
     }
   | { type: "groupDeleted"; groupId: string }
-  | { type: "createGroup"; memberIds: string[]; name?: string; section?: string; setup?: { bulletin: string; defaultResponder: GroupDefaultResponder } }
+  | { type: "createGroup"; memberIds: string[]; name?: string; section?: string; avatarUrl?: string; setup?: { bulletin: string; defaultResponder: GroupDefaultResponder } }
   | {
       type: "sendGroup";
       groupId: string;
@@ -639,7 +640,7 @@ export type Action =
   | {
       type: "patchGroup";
       groupId: string;
-      patch: Partial<Pick<Group, "name" | "bulletin" | "description" | "memberIds" | "defaultResponder" | "turnsPerMember" | "pinnedMessageId" | "section">>;
+      patch: Partial<Pick<Group, "name" | "bulletin" | "description" | "avatarUrl" | "memberIds" | "defaultResponder" | "turnsPerMember" | "pinnedMessageId" | "section">>;
     }
   | { type: "deleteGroup"; groupId: string }
   | { type: "newGroupTask"; groupId: string }
@@ -1568,7 +1569,11 @@ function reduceApp(state: AppState, action: Action): AppState {
     case "patchGroup":
       return {
         ...state,
-        groups: state.groups.map((g) => (g.id === action.groupId ? { ...g, ...action.patch } : g)),
+        groups: state.groups.map((g) => (g.id === action.groupId ? {
+          ...g,
+          ...action.patch,
+          avatarUrl: Object.hasOwn(action.patch, "avatarUrl") ? (action.patch.avatarUrl ?? undefined) : g.avatarUrl,
+        } : g)),
       };
     case "pendingQueued": {
       if (state.consumedQueueIds[action.queueId]) {
@@ -2555,6 +2560,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               memberIds: action.memberIds,
               name: action.name,
               section: action.section,
+              ...(action.avatarUrl ? { avatarUrl: action.avatarUrl } : {}),
               setup: action.setup,
             }),
           })

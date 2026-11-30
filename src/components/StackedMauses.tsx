@@ -1,12 +1,31 @@
 import { Users } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { SidebarDensity } from "@/lib/sidebar-preferences";
-import type { Bot } from "@/state/store";
+import type { Bot, Group } from "@/state/store";
 import { BotAvatar } from "./Avatar";
+import { RoomAvatar } from "./RoomAvatar";
 
 const slotFor = (density: SidebarDensity, large: boolean) => density === "icons" ? "size-12" : large ? "size-9" : "size-8";
 
-export function RoomMark({ density, large = false }: { density: SidebarDensity; large?: boolean }) {
+export function RoomMark({
+  density,
+  large = false,
+  group,
+  members = [],
+}: {
+  density: SidebarDensity;
+  large?: boolean;
+  group?: Pick<Group, "name" | "avatarUrl">;
+  members?: readonly Bot[];
+}) {
+  if (group) {
+    const size = density === "icons" ? 44 : large ? 36 : 32;
+    return (
+      <div data-room-mark="" className={cn("flex shrink-0 items-center justify-center", slotFor(density, large))}>
+        <RoomAvatar group={group} members={members} size={size} />
+      </div>
+    );
+  }
   return (
     <div data-room-mark="" className={cn("grok-room-mark flex shrink-0 items-center justify-center rounded-full", slotFor(density, large))}>
       <Users aria-hidden="true" size={16} className="text-ink-secondary" />

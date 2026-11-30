@@ -1,7 +1,8 @@
 import { t } from "@/lib/i18n";
 import { memo, useEffect, useRef, useState } from "react";
-import { MessageSquare, Search, SunMoon, Users } from "lucide-react";
+import { MessageSquare, Search, SunMoon } from "lucide-react";
 import { BotAvatar } from "./Avatar";
+import { RoomAvatar } from "./RoomAvatar";
 import { api, openBot } from "@/state/store";
 import { useBotsApartFromTurns, useGroupsApartFromTurns, type BotApartFromTurns, type GroupApartFromTurns } from "@/state/apart-from-turns";
 import { useStoreRef } from "@/state/store-ref";
@@ -218,17 +219,20 @@ export const CommandPalette = memo(function CommandPalette({ onOpenChange }: { o
               {t("palette.groups")}
             </div>
           )}
-          {rooms.map((group, i) =>
-            row(
+          {rooms.map((group, i) => {
+            const roomMembers = group.memberIds
+              .map((id) => allBots.find((bot) => bot.id === id))
+              .filter((bot): bot is BotApartFromTurns => Boolean(bot));
+            return row(
               `room:${group.id}`,
               roomOffset + i,
               () => void activate({ kind: "room", group }),
               <>
-                <Users size={16} className="mx-[3px] shrink-0 text-ink-secondary" />
+                <RoomAvatar group={group} members={roomMembers} size={22} />
                 <span className="truncate text-[14px] text-ink">{group.name}</span>
               </>,
-            ),
-          )}
+            );
+          })}
           {themeCommand && (
             <div className="px-3 pb-1 pt-2 text-[12px] font-medium text-ink-tertiary">
               {t("palette.commands")}
