@@ -1,4 +1,4 @@
-import { Fragment, memo } from "react";
+import { Fragment, memo, type CSSProperties } from "react";
 
 import { BotAvatar } from "./Avatar";
 import { cn } from "@/lib/cn";
@@ -9,6 +9,11 @@ import type { Bot } from "@/state/store";
 
 function isPaletteColor(color: string | undefined): color is MausColor {
   return (MAUS_COLOR_NAMES as readonly string[]).includes(color ?? "");
+}
+
+function speakerAccent(bot: Bot | undefined, color: string): string | undefined {
+  if (bot?.mascotBodyColor) return bot.mascotBodyColor;
+  return isPaletteColor(color) ? `var(--identity-${color})` : undefined;
 }
 
 function Name({ name, color }: { name: string; color?: string }) {
@@ -40,12 +45,16 @@ function sameLabel(a: ClusterLabelProps, b: ClusterLabelProps): boolean {
 }
 
 export const ClusterLabel = memo(function ClusterLabel({ bot, name, color, to = [] }: ClusterLabelProps) {
+  const accent = speakerAccent(bot, color);
   return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-0.5">
+    <div
+      className="grok-room-speaker mt-2 w-fit flex-wrap gap-x-1.5 gap-y-0.5"
+      style={accent ? ({ "--room-speaker-accent": accent } as CSSProperties) : undefined}
+    >
       <BotAvatar
         bot={bot ?? { name, color: color as Bot["color"] }}
         state={normalizeState(bot?.mascotExpression) ?? "happy"}
-        size={20}
+        size={22}
         motion="none"
         motionKey={0}
         animated={false}

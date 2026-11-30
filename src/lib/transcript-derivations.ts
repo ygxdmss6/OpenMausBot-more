@@ -62,3 +62,29 @@ export function dayLabel(at: number, today = localDay(Date.now())): string {
 export function botLineText(message: { text?: string; textCode?: string; textParams?: ServerTextParams }): string {
   return noticeText(message.textCode, message.text ?? "", message.textParams);
 }
+
+/**
+ * Known initial-greeting sentence patterns written by the server when a blank bot is first seeded.
+ * If the person later renames the bot, rendering its seeded greeting with the bot's current name
+ * keeps the transcript visually consistent without mutating server-stored messages.
+ */
+const INITIAL_GREETING_PATTERNS: readonly RegExp[] = [
+  /^(你好(?: [^，]+)?，我是 )(.+?)(。你希望我帮你做什么？)$/,
+  /^(嗨(?: [^，]+)?，我是 )(.+?)(。你想要我幫你做什麼？)$/,
+  /^(Hi(?: [^,]+)?, I'm )(.+?)(\. What would you like me to do\?)$/,
+  /^(Hola(?: [^,]+)?, soy )(.+?)(\. ¿Qué te gustaría que hiciera\?)$/,
+  /^(Oi(?: [^,]+)?, eu sou )(.+?)(\. O que você gostaria que eu fizesse\?)$/,
+  /^(안녕하세요(?:, [^.]+님)?\. 저는 )(.+?)(입니다\. 무엇을 도와드릴까요\?)$/,
+  /^(Ciao(?: [^,]+)?, sono )(.+?)(\. Cosa vorresti che facessi\?)$/,
+];
+
+/** Keeps a seeded setup greeting's introduced name in sync after a bot is renamed. */
+export function syncSetupGreetingName(text: string, currentBotName: string | undefined): string {
+  const next = currentBotName?.trim();
+  if (!next || !text) return text;
+  for (const pattern of INITIAL_GREETING_PATTERNS) {
+    const match = pattern.exec(text);
+    if (match) return `${match[1]}${next}${match[3]}`;
+  }
+  return text;
+}

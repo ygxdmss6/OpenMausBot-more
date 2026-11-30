@@ -1,5 +1,5 @@
 import { departmentChoices } from "@/lib/mentions";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { formattedReplyWidth, isFormattedReply, splitReplyBlocks } from "@/lib/formatted-reply";
 import { intlLocale, t } from "@/lib/i18n";
 import { useReactor } from "@/lib/cloud-guest";
@@ -149,7 +149,12 @@ export const RoomTextMessage = memo(function RoomTextMessage({
           </MessageActions>
         )}
         <div
-          data-chat-bubble={simple ? "simple" : ""} data-look={user ? "user-bubble" : "bot-bubble"}
+          data-chat-bubble={simple ? "simple" : ""}
+          data-look={user ? "user-bubble" : "bot-bubble"}
+          data-room-bot-bubble={!user && !dm && !tabled ? "true" : undefined}
+          style={!user && !dm ? ({
+            "--room-speaker-accent": speakerBot?.mascotBodyColor ?? (m.from?.color ? `var(--identity-${m.from.color})` : undefined),
+          } as CSSProperties) : undefined}
           className={cn(
             tabled ? "w-full" : "w-fit",
             simple ? cn(!tabled && SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT) : "max-w-[min(var(--chat-bubble-max),var(--chat-bubble-pct))] rounded-2xl text-[15px] leading-relaxed",

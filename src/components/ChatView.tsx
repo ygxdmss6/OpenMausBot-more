@@ -120,7 +120,7 @@ import { useUnreadDivider } from "@/hooks/use-unread-divider"; import { useTabsF
 import { NewMessagesDivider } from "./NewMessagesDivider";
 import { unreadMessageIds } from "@/lib/unread-divider"; import { UnreadContextOverlay } from "./UnreadContextOverlay";
 import { appendDraftAttachments, useReplyDraft } from "@/lib/drafts";
-import { botLineText, localDay, transcriptLookups, type TranscriptLookups } from "@/lib/transcript-derivations"; import { DaySeparator } from "./DaySeparator";
+import { botLineText, localDay, syncSetupGreetingName, transcriptLookups, type TranscriptLookups } from "@/lib/transcript-derivations"; import { DaySeparator } from "./DaySeparator";
 import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citations";
 import { EmptyChat } from "./ChatEmptyState";
 import { PinnedMessagesMenu, pinnedPreview } from "./PinnedMessagesMenu";
@@ -312,7 +312,10 @@ const Bubble = memo(function Bubble({
   const [viewRaw, setViewRaw] = useState(false);
   const speech = useSpeech();
   const speaking = speech.messageId === message.id && speech.status !== "idle";
-  const rawText = peer ? peer.body : botLineText(message);
+  const rawLine = peer ? peer.body : botLineText(message);
+  const rawText = !peer && message.role === "bot" && message.setupOffer
+    ? syncSetupGreetingName(rawLine, botName)
+    : rawLine;
   const text = user ? rawText : stripLeakedSystemHarnessMessages(rawText);
   const botMenu = useBotMessageMenu({
     text,

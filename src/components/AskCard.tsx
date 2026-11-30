@@ -15,7 +15,7 @@ export type Asker = Pick<Bot, "name" | "color"> & Partial<Pick<Bot, "avatarUrl" 
 export function AskHeader({ asker, line, origin }: { asker: Asker; line: string; origin?: { label: string; hint: string; open(): void } }) {
   return (
     <div data-ask-header="" className="flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-ink-secondary">
-      <span aria-hidden="true" className="flex shrink-0"><BotAvatar bot={asker} state="happy" size={16} animated={false} motion="none" motionKey={0} label="" /></span>
+      <span aria-hidden="true" className="flex shrink-0"><BotAvatar bot={asker} state="happy" size={18} animated={false} motion="none" motionKey={0} label="" /></span>
       <span dir="auto" className="min-w-0 truncate">{line}</span>
       {origin && (
         <button type="button" onClick={origin.open} aria-label={origin.hint} title={origin.hint}

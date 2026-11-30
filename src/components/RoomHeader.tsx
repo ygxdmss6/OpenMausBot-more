@@ -79,6 +79,7 @@ function memberMauses(group: Group, members: Bot[], placeOf: (entry: RoomQueueEn
       <span
         key={b.id}
         data-held={held || undefined}
+        data-room-member-working={busy ? "true" : undefined}
         title={
           held
             ? t("room.holds.avatarHeld", { name: b.name })
@@ -87,14 +88,14 @@ function memberMauses(group: Group, members: Bot[], placeOf: (entry: RoomQueueEn
               : `${b.name}${busy ? ` — ${t("room.member.working")}` : ""}${contextWarning ? ` — ${t("contextWarning.short", { tokens: formatTokens(contextWarning.tokens) })}` : ""}`)
         }
         className={cn(
-          "relative inline-flex rounded-full",
-          busy && "ring-2 ring-accent/50 ring-offset-1 ring-offset-app",
+          "relative inline-flex rounded-full transition-shadow",
+          busy && "ring-2 ring-accent/55 ring-offset-1 ring-offset-app",
           busyElsewhere && "ring-1 ring-hairline ring-offset-1 ring-offset-app",
           queueTitle && !busyElsewhere && "ring-1 ring-accent/30 ring-offset-1 ring-offset-app",
         )}
       >
         <span className={cn("inline-flex", held && "opacity-50 grayscale")}>
-          <BotAvatar bot={b} state={normalizeState(b.mascotExpression) ?? "happy"} size={24} animated={false} />
+          <BotAvatar bot={b} state={busy ? "working" : (normalizeState(b.mascotExpression) ?? "happy")} size={26} animated={busy} />
         </span>
         {held && !busy && (
           <span

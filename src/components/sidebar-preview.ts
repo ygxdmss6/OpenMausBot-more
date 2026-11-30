@@ -15,6 +15,7 @@ import { roomWorkingPreview } from "@/lib/room-threads";
 import { localizedCard } from "@/lib/widget-text";
 import { widgetToText } from "../../shared/widget";
 import { isSavedToThreadLine } from "@/lib/activity-text";
+import { syncSetupGreetingName } from "@/lib/transcript-derivations";
 
 /** The newest message a preview can show. A receipt or a screen frame says nothing about the conversation on its own. */
 export function lastPreviewable<T extends { kind: string }>(messages: readonly T[] | undefined): T | undefined {
@@ -69,7 +70,9 @@ export function lastLine(bot: Bot, visible: Message[], instances: InstanceInfo[]
   const note = automationNote(last, knownWaits(visible));
   if (note) return automationNoteTitle(note);
   if (last.role !== "user" && isClientCancellation(last.text ?? "")) return t("chat.turnStopped");
-  return plainPreviewText(citationPreviewText(serverCardText(last) ?? last.text ?? ""));
+  const baseText = serverCardText(last) ?? last.text ?? "";
+  const syncedText = last.role === "bot" && last.setupOffer ? syncSetupGreetingName(baseText, bot.name) : baseText;
+  return plainPreviewText(citationPreviewText(syncedText));
 }
 
 export function serverCardText(message: Pick<Message, "kind" | "widget">): string | undefined {
