@@ -811,13 +811,13 @@ button.grok-collab-pill:hover:not(:disabled) {
     --chat-card-pct: 94%;
   }
 
-  /* Lock the outer document shell on mobile so iOS Safari / standalone PWA
-     cannot pan the header behind the Dynamic Island or leave a blank gap
-     above the software keyboard. */
+  /* Keep html/body in normal flow (NEVER position: fixed on html/body!) so
+     iOS standalone WKWebView can always reset its scroll offset back to y = 0
+     after the software keyboard closes instead of getting trapped mid-screen. */
   html,
   body {
-    position: fixed;
-    inset: 0;
+    margin: 0;
+    padding: 0;
     width: 100%;
     height: 100%;
     overflow: hidden;
@@ -825,13 +825,13 @@ button.grok-collab-pill:hover:not(:disabled) {
     touch-action: manipulation;
   }
 
+  /* At rest (keyboard closed), #root fills the full edge-to-edge screen with
+     native safe-area insets and zero JS height overrides. */
   #root {
     position: fixed;
-    top: var(--mobile-vvt, 0px);
-    left: 0;
-    right: 0;
+    inset: 0;
     width: 100%;
-    height: var(--mobile-vvh, 100%);
+    height: 100%;
     overflow: hidden;
     box-sizing: border-box;
     background-color: var(--color-app);
@@ -839,9 +839,13 @@ button.grok-collab-pill:hover:not(:disabled) {
       env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   }
 
-  /* Collapse bottom safe-area inset while software keyboard is open so the
-     composer rests directly on top of the keyboard with zero white gap. */
+  /* While the software keyboard is open, align #root directly with the exact
+     visible visualViewport window [offsetTop, offsetTop + height] and drop the
+     bottom home-indicator inset so the composer sits flush on the keyboard. */
   :root[data-mobile-keyboard="true"] #root {
+    top: var(--mobile-vvt, 0px);
+    bottom: auto;
+    height: var(--mobile-vvh, 100%);
     padding-bottom: 0px !important;
   }
 
@@ -871,13 +875,10 @@ button.grok-collab-pill:hover:not(:disabled) {
      viewport with a guaranteed opaque surface and proper safe-area insets. */
   [data-sidebar][data-drawer-open="true"] {
     position: fixed !important;
-    top: var(--mobile-vvt, 0px) !important;
-    left: 0 !important;
-    right: 0 !important;
-    bottom: auto !important;
+    inset: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
-    height: var(--mobile-vvh, 100%) !important;
+    height: 100% !important;
     z-index: 45 !important;
     background-color: var(--color-app) !important;
     border-right: none !important;
@@ -890,6 +891,9 @@ button.grok-collab-pill:hover:not(:disabled) {
   }
 
   :root[data-mobile-keyboard="true"] [data-sidebar][data-drawer-open="true"] {
+    top: var(--mobile-vvt, 0px) !important;
+    bottom: auto !important;
+    height: var(--mobile-vvh, 100%) !important;
     padding-bottom: 0px !important;
   }
 

@@ -15,45 +15,49 @@ describe("computeMobileViewportMetrics", () => {
     expect(metrics.offsetTopPx).toBe(0);
   });
 
-  it("detects iOS standalone keyboard open and locks visible height without dropping baseline", () => {
+  it("tracks offsetTop and visible height only while keyboard is open on iOS standalone PWA", () => {
     const resting = computeMobileViewportMetrics({
       innerWidth: 390,
-      innerHeight: 844,
-      visualHeight: 844,
+      innerHeight: 852,
+      visualHeight: 852,
       visualOffsetTop: 0,
       keyboardBaselineHeight: 0,
+      editableFocused: false,
     });
     expect(resting).toEqual({
       active: true,
-      heightPx: 844,
+      heightPx: 852,
       offsetTopPx: 0,
       keyboardOpen: false,
-      nextBaselineHeight: 844,
+      nextBaselineHeight: 852,
     });
 
     const withKeyboard = computeMobileViewportMetrics({
       innerWidth: 390,
-      innerHeight: 844,
+      innerHeight: 852,
       visualHeight: 472,
-      visualOffsetTop: 210,
+      visualOffsetTop: 262,
       keyboardBaselineHeight: resting.nextBaselineHeight,
+      editableFocused: true,
     });
     expect(withKeyboard.active).toBe(true);
     expect(withKeyboard.keyboardOpen).toBe(true);
     expect(withKeyboard.heightPx).toBe(472);
-    expect(withKeyboard.offsetTopPx).toBe(210);
-    expect(withKeyboard.nextBaselineHeight).toBe(844);
+    expect(withKeyboard.offsetTopPx).toBe(262);
+    expect(withKeyboard.nextBaselineHeight).toBe(852);
   });
 
-  it("clears keyboard state when the software keyboard dismisses", () => {
+  it("resets offsetTop and clears keyboard state when keyboard closes", () => {
     const afterClose = computeMobileViewportMetrics({
       innerWidth: 390,
-      innerHeight: 844,
-      visualHeight: 844,
-      visualOffsetTop: 0,
-      keyboardBaselineHeight: 844,
+      innerHeight: 852,
+      visualHeight: 852,
+      visualOffsetTop: 40,
+      keyboardBaselineHeight: 852,
+      editableFocused: false,
     });
     expect(afterClose.keyboardOpen).toBe(false);
-    expect(afterClose.heightPx).toBe(844);
+    expect(afterClose.offsetTopPx).toBe(0);
+    expect(afterClose.heightPx).toBe(852);
   });
 });
