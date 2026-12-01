@@ -24,7 +24,7 @@ struct OpenMausBotCoreSelfTest {
         }
     }
 
-    static func main() throws {
+    static func main() async throws {
         // 1. 配对二维码解析与端点优先级
         let endpointsJSON = #"[{"url":"https://bot.example.com","kind":"hosted","priority":10},{"url":"http://192.168.1.20:8799","kind":"lan","priority":5}]"#
         let encoded = Data(endpointsJSON.utf8)
@@ -129,10 +129,53 @@ struct OpenMausBotCoreSelfTest {
         assertEqual(handoffMsg.comm?.withName, "视频监制", "handoff comm name decode")
         assertEqual(handoffMsg.threadRef?.botId, "b-video", "handoff threadRef botId decode")
 
+        // 11. 逐字节 SSE 流式解码（验证空行分隔符绝不被跳过、完整支持中文 UTF-8 与连续多帧）
+        var byteDecoder = SSEByteStreamDecoder()
+        let rawSSE = "id: 101\ndata: {\"kind\":\"hello\",\"cursor\":\"abc:1\",\"resumed\":false}\n\ndata: {\"kind\":\"message\",\"threadId\":\"t1\",\"message\":{\"id\":\"m9\",\"role\":\"bot\",\"kind\":\"text\",\"text\":\"在的，马上处理\",\"at\":1796138000000}}\r\n\r\n"
+        var byteEvents: [SSEMessage] = []
+        for b in rawSSE.utf8 {
+            if let ev = byteDecoder.feedByte(b) {
+                byteEvents.append(ev)
+            }
+        }
+        assertEqual(byteEvents.count, 2, "feedByte yields both SSE frames across empty-line boundaries")
+        assertEqual(byteEvents.first?.id, "101", "feedByte preserves SSE id")
+        if byteEvents.count == 2 {
+            let f0 = try dec.decode(ServerFrame.self, from: Data(byteEvents[0].data.utf8))
+            let f1 = try dec.decode(ServerFrame.self, from: Data(byteEvents[1].data.utf8))
+            if case .hello(let cursor, _) = f0 {
+                assertEqual(cursor, "abc:1", "SSE hello frame decoded")
+            } else {
+                failed += 1; fputs("FAIL [SSE hello frame decoded]\n", stderr)
+            }
+            if case .message(let tid, let msg) = f1 {
+                assertEqual(tid, "t1", "SSE message threadId decoded")
+                assertEqual(msg.text, "在的，马上处理", "SSE Chinese UTF-8 reply text decoded")
+            } else {
+                failed += 1; fputs("FAIL [SSE message frame decoded]\n", stderr)
+            }
+        }
+
         if failed > 0 {
             fputs("OpenMausBotCoreSelfTest: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
         }
         print("OpenMausBotCoreSelfTest: ALL \(passed) assertions passed!")
+
+        // 可选本机端到端实时 SSE 探针（仅手动传 --live-sse-url 时执行，CI 默认离线运行）
+        if let idx = CommandLine.arguments.firstIndex(of: "--live-sse-url"),
+           idx + 1 < CommandLine.arguments.count,
+           let url = URL(string: CommandLine.arguments[idx + 1]) {
+            let client = APIClient(baseURL: url)
+            let start = Date()
+            let stream = await client.openEventStream(since: nil)
+            for try await env in stream {
+                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                print("LIVE SSE 端到端首帧实测通过 (\(ms)ms): id=\(env.id ?? "nil"), frame=\(env.frame)")
+                exit(0)
+            }
+            fputs("FAIL [LIVE SSE stream ended without frames]\n", stderr)
+            exit(1)
+        }
     }
 }

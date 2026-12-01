@@ -437,8 +437,11 @@ final class AppStore {
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
-            if isPaired && sseTask == nil {
-                Task { await reconnectIfNeeded() }
+            if isPaired {
+                Task {
+                    await reconnectIfNeeded()
+                    try? await refreshSnapshot()
+                }
             }
         case .background:
             sseTask?.cancel()
@@ -724,9 +727,32 @@ final class AppStore {
 
     func ensureThreadLoaded(threadId: String) async {
         guard let client = apiClient else { return }
-        if (messagesByThread[threadId]?.isEmpty ?? true) {
-            if let page = try? await client.fetchThreadMessages(threadId: threadId, limit: 40) {
-                mergeTranscript(threadId: threadId, incoming: page.messages, hasMore: page.hasMore)
+        if let page = try? await client.fetchThreadMessages(threadId: threadId, limit: 40) {
+            mergeTranscript(threadId: threadId, incoming: page.messages, hasMore: page.hasMore)
+        }
+    }
+
+    /// 发消息后的防静默断流保底同步：正常走毫秒级 SSE 推送；仅当网络切换导致 SSE 静默掉线时自动补齐回复。
+    private func scheduleReplySyncFallback(threadId: String, sentAfterMs: Double) {
+        Task { [weak self] in
+            for delaySec in [4, 10, 20] {
+                try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
+                guard let self, let client = self.apiClient else { return }
+                let hasNewerReply = (self.messagesByThread[threadId] ?? []).contains {
+                    !$0.isUser && $0.kind == "text" && $0.at >= sentAfterMs - 1000
+                }
+                if hasNewerReply && !self.pendingThinkingThreads.contains(threadId) {
+                    return
+                }
+                if let page = try? await client.fetchThreadMessages(threadId: threadId, limit: 40) {
+                    self.mergeTranscript(threadId: threadId, incoming: page.messages, hasMore: page.hasMore)
+                    let arrived = page.messages.contains { !$0.isUser && $0.kind == "text" && $0.at >= sentAfterMs - 1000 }
+                    if arrived {
+                        self.pendingThinkingThreads.remove(threadId)
+                        self.liveRevision += 1
+                        return
+                    }
+                }
             }
         }
     }
@@ -787,6 +813,7 @@ final class AppStore {
                 if let confirmed = receipt.message {
                     appendOrReplaceMessage(threadId: threadId, message: confirmed)
                 }
+                scheduleReplySyncFallback(threadId: threadId, sentAfterMs: nowMs)
             } catch {
                 pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)
@@ -820,6 +847,7 @@ final class AppStore {
                 if let confirmed = receipt.message {
                     appendOrReplaceMessage(threadId: threadId, message: confirmed)
                 }
+                scheduleReplySyncFallback(threadId: threadId, sentAfterMs: nowMs)
             } catch {
                 pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)

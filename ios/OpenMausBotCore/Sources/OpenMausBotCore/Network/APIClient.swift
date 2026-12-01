@@ -667,10 +667,12 @@ public actor APIClient {
                         return
                     }
 
-                    var parser = SSELineParser()
-                    for try await line in bytes.lines {
+                    // 严禁使用 `bytes.lines`：Foundation 的 AsyncLineSequence 会跳过空行，导致 SSE 事件边界永远无法触发！
+                    // 改用逐字节流式解码器精确捕获每一个 `\n`（包含空行分隔符），毫秒级派发每一帧。
+                    var streamDecoder = SSEByteStreamDecoder()
+                    for try await byte in bytes {
                         if Task.isCancelled { break }
-                        if let event = parser.feedLine(line) {
+                        if let event = streamDecoder.feedByte(byte) {
                             guard let data = event.data.data(using: .utf8) else { continue }
                             if let frame = try? currentDecoder.decode(ServerFrame.self, from: data) {
                                 continuation.yield(SSEFrameEnvelope(id: event.id, frame: frame))

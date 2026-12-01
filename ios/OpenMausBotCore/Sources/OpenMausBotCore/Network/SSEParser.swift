@@ -65,21 +65,31 @@ public struct SSELineParser: Sendable {
     }
 }
 
-/// 字节块流式解码器，可将任意 `Data` 片段转为连续的 `SSEMessage` 列表。
+/// 字节块流式解码器，可将任意 `Data` 片段或单字节流（`URLSession.AsyncBytes`）转为连续的 `SSEMessage`。
+/// 注意：不可使用 Foundation `AsyncBytes.lines`，因为它会跳过空行，而 SSE 协议依赖空行作为事件边界。
 public struct SSEByteStreamDecoder: Sendable {
-    private var buffer = Data()
+    private var lineBuffer: [UInt8] = []
     private var lineParser = SSELineParser()
 
-    public init() {}
+    public init() {
+        lineBuffer.reserveCapacity(512)
+    }
+
+    /// 逐字节喂入（专为 `for try await byte in bytes` 零吞空行、零高开销分配设计）。
+    public mutating func feedByte(_ byte: UInt8) -> SSEMessage? {
+        if byte == 0x0A { // \n
+            let line = String(decoding: lineBuffer, as: UTF8.self)
+            lineBuffer.removeAll(keepingCapacity: true)
+            return lineParser.feedLine(line)
+        }
+        lineBuffer.append(byte)
+        return nil
+    }
 
     public mutating func feed(_ chunk: Data) -> [SSEMessage] {
-        buffer.append(chunk)
         var messages: [SSEMessage] = []
-        while let newlineIndex = buffer.firstIndex(of: 0x0A) { // \n
-            let lineData = buffer[buffer.startIndex..<newlineIndex]
-            buffer.removeSubrange(buffer.startIndex...newlineIndex)
-            let line = String(decoding: lineData, as: UTF8.self)
-            if let message = lineParser.feedLine(line) {
+        for byte in chunk {
+            if let message = feedByte(byte) {
                 messages.append(message)
             }
         }
