@@ -110,6 +110,9 @@ jobs:
           commit_msg = sys.argv[6]
           version = f"1.0.{build_num}"
           release_base = f"https://github.com/{repo}/releases/download/ios-latest"
+          # 国内手机开 StosVPN 裸连 GitHub release-assets.githubusercontent.com 易触发 -1001 超时；
+          # IPA 与图标走直出 HTTP 200 的高速镜像并附带版本号参数防 CDN 缓存旧包，同时保留原 sourceURL 兼容已添加的订阅源。
+          fast_base = f"https://gh-proxy.com/{release_base}"
 
           source = {
               "name": "OpenMausBot iOS",
@@ -117,7 +120,7 @@ jobs:
               "description": "面向 OpenMausBot 的原生 iPhone 客户端，支持多 Bot 并发流式回复、原生 Markdown 排版、扫码配对与群设置管理。",
               "identifier": "dev.openmausbot.sidestore",
               "sourceURL": f"{release_base}/sidestore-source.json",
-              "iconURL": f"{release_base}/AppIcon-1024.png",
+              "iconURL": f"{fast_base}/AppIcon-1024.png",
               "tintColor": "#111111",
               "apps": [
                   {
@@ -126,7 +129,7 @@ jobs:
                       "developerName": "OpenMausBot",
                       "subtitle": "纯原生多 AI 助手协作客户端",
                       "localizedDescription": "支持单聊与多 Bot 真并发群聊、流式打字、原生审批卡片、自定义群头像与扫码一键配对。",
-                      "iconURL": f"{release_base}/AppIcon-1024.png",
+                      "iconURL": f"{fast_base}/AppIcon-1024.png",
                       "tintColor": "#111111",
                       "category": "productivity",
                       "versions": [
@@ -135,7 +138,7 @@ jobs:
                               "buildVersion": build_num,
                               "date": build_date,
                               "localizedDescription": f"构建 #{build_num} ({commit_short})：{commit_msg}",
-                              "downloadURL": f"{release_base}/OpenMausBot-unsigned.ipa",
+                              "downloadURL": f"{fast_base}/OpenMausBot-unsigned.ipa?v={version}",
                               "size": ipa_size,
                               "minOSVersion": "17.0",
                           }
