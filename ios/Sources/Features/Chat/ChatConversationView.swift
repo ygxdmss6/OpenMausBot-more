@@ -40,6 +40,13 @@ private struct ChatFeedSnapshot {
     let tailThinking: [String]
 }
 
+private struct BottomAnchorMaxYKey: PreferenceKey {
+    static let defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 struct ChatConversationView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -57,7 +64,20 @@ struct ChatConversationView: View {
     @State private var previewImagePath: String?
     @State private var rawMessageIds: Set<String> = []
     @State private var dictation = SpeechDictationController()
+    @State private var isPinnedToBottom = true
+    @State private var unreadBelowCount = 0
+    @State private var suppressUnpinUntil: Date = .distantPast
+    @State private var seenTextMessageIds: Set<String> = []
+    @State private var forceScrollToken = 0
     @FocusState private var composerFocused: Bool
+
+    private var pendingQueued: [PendingQueuedMessage] {
+        store.pendingQueuedByThread[threadId] ?? []
+    }
+
+    private var savedTextMessageIds: [String] {
+        messages.filter { $0.kind == "text" && !$0.isLivePlaceholder }.map(\.id)
+    }
 
     private var group: WireGroup? {
         guard case .group(let id) = target else { return nil }
@@ -303,32 +323,118 @@ struct ChatConversationView: View {
 
                             Color.clear
                                 .frame(height: 10)
+                                .background(
+                                    GeometryReader { anchorGeo in
+                                        Color.clear.preference(
+                                            key: BottomAnchorMaxYKey.self,
+                                            value: anchorGeo.frame(in: .named("chat-scroll-space")).maxY
+                                        )
+                                    }
+                                )
+                                .onDisappear {
+                                    if Date() >= suppressUnpinUntil && isPinnedToBottom {
+                                        isPinnedToBottom = false
+                                    }
+                                }
                                 .id("bottom-anchor")
                         }
                         .padding(.horizontal, 14)
                     }
+                    .coordinateSpace(name: "chat-scroll-space")
                     .scrollDismissesKeyboard(.interactively)
                     .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 8)
+                            .onChanged { value in
+                                // 手指主动下滑翻看历史长文时，毫秒级切断自动滚底，绝不抢拉
+                                if value.translation.height > 14 {
+                                    suppressUnpinUntil = .distantPast
+                                    if isPinnedToBottom {
+                                        isPinnedToBottom = false
+                                    }
+                                }
+                            }
+                    )
+                    .onPreferenceChange(BottomAnchorMaxYKey.self) { bottomMaxY in
+                        let viewportH = proxy.size.height
+                        guard viewportH > 0 else { return }
+                        if !bottomMaxY.isFinite || bottomMaxY > viewportH + 12 {
+                            if Date() >= suppressUnpinUntil && isPinnedToBottom {
+                                isPinnedToBottom = false
+                            }
+                        } else if bottomMaxY <= viewportH - 28 {
+                            if !isPinnedToBottom {
+                                isPinnedToBottom = true
+                            }
+                            if unreadBelowCount != 0 {
+                                unreadBelowCount = 0
+                            }
+                        }
+                    }
+                    .onChange(of: savedTextMessageIds) { _, newIds in
+                        let currentIdSet = Set(newIds)
+                        if !seenTextMessageIds.isEmpty {
+                            let newlyArrivedBotCount = messages.filter {
+                                $0.kind == "text" && !$0.isLivePlaceholder && !$0.isUser && !seenTextMessageIds.contains($0.id)
+                            }.count
+                            if newlyArrivedBotCount > 0 && !isPinnedToBottom {
+                                unreadBelowCount += newlyArrivedBotCount
+                            }
+                        }
+                        seenTextMessageIds = currentIdSet
+
+                        if isPinnedToBottom {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                            }
+                        }
+                    }
                     .onChange(of: messages.count) { _, _ in
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        if isPinnedToBottom {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                            }
                         }
                     }
                     .onChange(of: shouldShowWorkingStatusRow) { _, working in
-                        if working {
+                        if working && isPinnedToBottom {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
                             }
                         }
                     }
                     .onChange(of: store.liveRevision) { _, _ in
-                        scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        if isPinnedToBottom {
+                            scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: forceScrollToken) { _, _ in
+                        isPinnedToBottom = true
+                        unreadBelowCount = 0
+                        suppressUnpinUntil = Date().addingTimeInterval(0.45)
+                        withAnimation(.easeOut(duration: 0.24)) {
+                            scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        }
                     }
                     .onAppear {
+                        seenTextMessageIds = Set(messages.filter { $0.kind == "text" && !$0.isLivePlaceholder }.map(\.id))
+                        suppressUnpinUntil = Date().addingTimeInterval(0.5)
                         scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        bottomFloatingComposerArea
+                        VStack(spacing: 10) {
+                            if !isPinnedToBottom {
+                                HStack {
+                                    Spacer()
+                                    scrollToBottomButton
+                                }
+                                .padding(.horizontal, 16)
+                                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                            }
+                            bottomFloatingComposerArea
+                        }
+                        .animation(.spring(duration: 0.24), value: isPinnedToBottom)
+                        .animation(.spring(duration: 0.24), value: unreadBelowCount)
                     }
                 }
 
@@ -360,6 +466,10 @@ struct ChatConversationView: View {
         }
         .task(id: threadId) {
             guard !threadId.isEmpty else { return }
+            isPinnedToBottom = true
+            unreadBelowCount = 0
+            seenTextMessageIds = []
+            suppressUnpinUntil = Date().addingTimeInterval(0.6)
             await store.ensureThreadLoaded(threadId: threadId)
             await store.markRead(for: target)
         }
@@ -812,6 +922,13 @@ struct ChatConversationView: View {
                     }
                 }
 
+                if message.isUser && message.steered == true {
+                    Text("已中途插入")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        .padding(.trailing, 6)
+                }
+
                 // 表情回应胶囊
                 if let reactions = message.reactions, !reactions.isEmpty {
                     let grouped = Dictionary(grouping: reactions, by: \.emoji)
@@ -865,10 +982,46 @@ struct ChatConversationView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    // MARK: - 底部悬浮区（无分割线渐隐托底 + 一体化大圆角胶囊输入栏）
+    // MARK: - 一键回到底部液态毛玻璃悬浮钮
+
+    private var scrollToBottomButton: some View {
+        Button {
+            Haptics.light()
+            forceScrollToken += 1
+        } label: {
+            if unreadBelowCount > 0 {
+                let badge = unreadBelowCount > 99 ? "99+" : "\(unreadBelowCount)"
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(GrokTheme.accent)
+                    Text("\(badge) 条新消息")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(GrokTheme.primaryInk(scheme))
+                }
+                .padding(.horizontal, 13)
+                .frame(height: 36)
+                .grokFloatingGlass(in: Capsule(), shadowRadius: 10, shadowY: 3)
+            } else {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    .frame(width: 38, height: 38)
+                    .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("回到底部")
+    }
+
+    // MARK: - 底部悬浮区（无分割线渐隐托底 + 补充排队条 + 一体化大圆角胶囊输入栏）
 
     private var bottomFloatingComposerArea: some View {
         VStack(spacing: 8) {
+            if !pendingQueued.isEmpty {
+                pendingQueuedStrip
+            }
+
             if !mentionSuggestions.isEmpty {
                 mentionPickerStrip
             }
@@ -923,6 +1076,106 @@ struct ChatConversationView: View {
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
         )
+    }
+
+    // MARK: - 补充消息待发队列条（Bot 发言时自动展示，支持一键插话 / 打断立刻发 / 撤回编辑）
+
+    private var pendingQueuedStrip: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(pendingQueued.enumerated()), id: \.element.id) { index, item in
+                let isHead = index == 0
+                let preview = AttachmentMarkup.split(item.text).displayText
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .center, spacing: 8) {
+                        if item.steering {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(GrokTheme.accent)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.steering ? "正在插入当前对话…" : (isHead ? "已收到补充 · 待发送" : "排队第 \(index + 1) 条"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                            Text(preview.isEmpty ? "（附件消息）" : preview)
+                                .font(.system(size: 13))
+                                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                .lineLimit(2)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if isHead && !item.steering {
+                            Button {
+                                Haptics.light()
+                                Task { await store.steerPendingQueued(target: target, queueId: item.queueId, quiet: false) }
+                            } label: {
+                                Text("插话")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(GrokTheme.accent)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            if isWorking {
+                                Button {
+                                    Haptics.medium()
+                                    Task { await store.interruptAndSendPendingQueued(for: target) }
+                                } label: {
+                                    Text("打断发送")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(GrokTheme.raisedSurface(scheme))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Button {
+                            Task {
+                                if let cancelledText = await store.cancelPendingQueued(target: target, queueId: item.queueId) {
+                                    let clean = AttachmentMarkup.split(cancelledText).displayText
+                                    if !clean.isEmpty {
+                                        draftText = draftText.isEmpty ? clean : "\(clean)\n\(draftText)"
+                                        composerFocused = true
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("撤回并编辑")
+                    }
+
+                    if let hint = item.hint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(size: 11))
+                            .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                            .padding(.leading, 20)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .grokFloatingGlass(
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                    shadowRadius: 8,
+                    shadowY: 2
+                )
+            }
+        }
+        .padding(.horizontal, 16)
     }
 
     // MARK: - @提及候选条
@@ -1145,6 +1398,7 @@ struct ChatConversationView: View {
         draftText = ""
         pendingAttachments = []
         replyToMessage = nil
+        forceScrollToken += 1
 
         await store.sendMessage(
             to: target,

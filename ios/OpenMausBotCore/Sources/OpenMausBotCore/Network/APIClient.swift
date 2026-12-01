@@ -229,18 +229,20 @@ public actor APIClient {
         threadId: String,
         text: String,
         sendId: String,
-        replyToId: String? = nil
+        replyToId: String? = nil,
+        followUp: String? = nil
     ) async throws -> SendMessageReceipt {
         struct Body: Encodable {
             let text: String
             let threadId: String
             let sendId: String
             let replyToId: String?
+            let followUp: String?
         }
         return try await request(
             method: "POST",
             path: "/api/bots/\(botId)/messages",
-            body: Body(text: text, threadId: threadId, sendId: sendId, replyToId: replyToId)
+            body: Body(text: text, threadId: threadId, sendId: sendId, replyToId: replyToId, followUp: followUp)
         )
     }
 
@@ -264,6 +266,52 @@ public actor APIClient {
             method: "POST",
             path: "/api/groups/\(groupId)/messages",
             body: Body(text: text, threadId: threadId, sendId: sendId, mode: "chat", replyToId: replyToId, mentions: mentions)
+        )
+    }
+
+    /// 把排队中的群聊补充消息直接插入当前正在说话的 Bot 回合（对齐桌面端 `steerGroupQueued`）。
+    public func steerGroupQueued(
+        groupId: String,
+        queueId: String,
+        threadId: String
+    ) async throws -> SteerQueueReceipt {
+        struct Body: Encodable { let threadId: String }
+        return try await request(
+            method: "POST",
+            path: "/api/groups/\(groupId)/queue/\(queueId)/steer",
+            body: Body(threadId: threadId)
+        )
+    }
+
+    /// 取消一条排队中的群聊补充消息。
+    public func cancelGroupQueued(groupId: String, queueId: String) async throws {
+        let _: EmptyResponse = try await request(
+            method: "DELETE",
+            path: "/api/groups/\(groupId)/queue/\(queueId)"
+        )
+    }
+
+    /// 把排队中的单聊补充消息直接插入当前正在运行的回合。
+    public func steerBotQueued(
+        botId: String,
+        queueId: String,
+        threadId: String
+    ) async throws -> SteerQueueReceipt {
+        struct Body: Encodable { let threadId: String }
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/queue/\(queueId)/steer",
+            body: Body(threadId: threadId)
+        )
+    }
+
+    /// 取消一条排队中的单聊补充消息。
+    public func cancelBotQueued(botId: String, queueId: String, threadId: String) async throws {
+        struct Body: Encodable { let threadId: String }
+        let _: EmptyResponse = try await request(
+            method: "DELETE",
+            path: "/api/bots/\(botId)/queue/\(queueId)",
+            body: Body(threadId: threadId)
         )
     }
 

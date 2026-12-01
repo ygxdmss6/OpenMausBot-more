@@ -522,6 +522,7 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
     public let at: Double
     public let replyToId: String?
     public let sendId: String?
+    public let queueId: String?
     public let turnId: String?
     public let itemId: String?
     public let from: MessageSpeaker?
@@ -549,6 +550,7 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
         at: Double,
         replyToId: String? = nil,
         sendId: String? = nil,
+        queueId: String? = nil,
         turnId: String? = nil,
         itemId: String? = nil,
         from: MessageSpeaker? = nil,
@@ -571,6 +573,7 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
         self.at = at
         self.replyToId = replyToId
         self.sendId = sendId
+        self.queueId = queueId
         self.turnId = turnId
         self.itemId = itemId
         self.from = from
@@ -648,8 +651,21 @@ public struct UploadedAttachment: Codable, Sendable, Equatable {
 public struct SendMessageReceipt: Codable, Sendable {
     public let ok: Bool?
     public let queued: Bool?
+    public let queueId: String?
+    public let reason: String?
+    public let blockedBy: String?
     public let threadId: String?
     public let message: WireMessage?
+}
+
+public struct SteerQueueReceipt: Codable, Sendable {
+    public let ok: Bool?
+    public let steered: Bool?
+    public let queued: Bool?
+    public let blockedBy: String?
+    public let threadId: String?
+    public let messages: [WireMessage]?
+    public let queueIds: [String]?
 }
 
 public struct GroupUpdateResponse: Codable, Sendable {

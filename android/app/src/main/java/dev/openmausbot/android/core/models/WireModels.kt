@@ -288,6 +288,7 @@ data class WireMessage(
     val at: Double = 0.0,
     val replyToId: String? = null,
     val sendId: String? = null,
+    val queueId: String? = null,
     val turnId: String? = null,
     val itemId: String? = null,
     val from: MessageSpeaker? = null,
@@ -369,8 +370,22 @@ data class UploadedAttachment(
 data class SendMessageReceipt(
     val ok: Boolean? = null,
     val queued: Boolean? = null,
+    val queueId: String? = null,
+    val reason: String? = null,
+    val blockedBy: String? = null,
     val threadId: String? = null,
     val message: WireMessage? = null,
+)
+
+@Serializable
+data class SteerQueueReceipt(
+    val ok: Boolean? = null,
+    val steered: Boolean? = null,
+    val queued: Boolean? = null,
+    val blockedBy: String? = null,
+    val threadId: String? = null,
+    val messages: List<WireMessage>? = null,
+    val queueIds: List<String>? = null,
 )
 
 @Serializable

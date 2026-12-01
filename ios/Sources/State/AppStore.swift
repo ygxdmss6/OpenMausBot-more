@@ -24,6 +24,17 @@ enum ChatTarget: Hashable, Identifiable {
     }
 }
 
+/// 当 Bot 正在发言时用户追加的补充消息（已上传至服务端排队，支持自动插话、打断立刻发或撤回编辑）。
+struct PendingQueuedMessage: Identifiable, Equatable {
+    var id: String { queueId }
+    let queueId: String
+    let threadId: String
+    let text: String
+    let sendId: String?
+    var steering: Bool = false
+    var hint: String? = nil
+}
+
 @Observable
 @MainActor
 final class AppStore {
@@ -82,6 +93,7 @@ final class AppStore {
     var activeEndpointURL: String?
     var activeEndpointRTTMs: Int?
     var pendingThinkingThreads: Set<String> = []
+    var pendingQueuedByThread: [String: [PendingQueuedMessage]] = [:]
     var messagesByThread: [String: [WireMessage]] = [:]
     var hasMoreByThread: [String: Bool] = [:]
     var loadingOlderThreads: Set<String> = []
@@ -489,6 +501,7 @@ final class AppStore {
         sseCursor = nil
         liveEngine.reset()
         messagesByThread.removeAll()
+        pendingQueuedByThread.removeAll()
         await connect(profile: profile, token: token)
     }
 
@@ -506,6 +519,7 @@ final class AppStore {
         bots = []
         groups = []
         messagesByThread = [:]
+        pendingQueuedByThread = [:]
         hasMoreByThread = [:]
         liveEngine.reset()
         connectionState = .disconnected
@@ -633,6 +647,8 @@ final class AppStore {
         case .message(let threadId, let message):
             if !message.isUser {
                 pendingThinkingThreads.remove(threadId)
+            } else {
+                consumePendingQueuedIfMatched(threadId: threadId, message: message)
             }
             liveEngine.noteSavedMessage(threadId: threadId, message: message)
             appendOrReplaceMessage(threadId: threadId, message: message)
@@ -809,11 +825,32 @@ final class AppStore {
             appendOrReplaceMessage(threadId: threadId, message: optimistic)
             pendingThinkingThreads.insert(threadId)
             do {
-                let receipt = try await client.sendBotMessage(botId: botId, threadId: threadId, text: fullText, sendId: sendId, replyToId: replyToId)
+                let receipt = try await client.sendBotMessage(
+                    botId: botId,
+                    threadId: threadId,
+                    text: fullText,
+                    sendId: sendId,
+                    replyToId: replyToId,
+                    followUp: bot.isWorking ? "steer" : nil
+                )
+                let resolvedThreadId = receipt.threadId ?? threadId
                 if let confirmed = receipt.message {
-                    appendOrReplaceMessage(threadId: threadId, message: confirmed)
+                    appendOrReplaceMessage(threadId: resolvedThreadId, message: confirmed)
+                } else if receipt.queued == true, let queueId = receipt.queueId {
+                    removeMessage(threadId: threadId, id: optimistic.id)
+                    let wasEmpty = (pendingQueuedByThread[resolvedThreadId]?.isEmpty ?? true)
+                    enqueuePending(PendingQueuedMessage(
+                        queueId: queueId,
+                        threadId: resolvedThreadId,
+                        text: fullText,
+                        sendId: sendId,
+                        steering: wasEmpty
+                    ))
+                    if wasEmpty {
+                        await steerPendingQueued(target: target, queueId: queueId, quiet: true)
+                    }
                 }
-                scheduleReplySyncFallback(threadId: threadId, sentAfterMs: nowMs)
+                scheduleReplySyncFallback(threadId: resolvedThreadId, sentAfterMs: nowMs)
             } catch {
                 pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)
@@ -844,16 +881,137 @@ final class AppStore {
                     replyToId: replyToId,
                     mentions: mentions?.isEmpty == false ? mentions : nil
                 )
+                let resolvedThreadId = receipt.threadId ?? threadId
                 if let confirmed = receipt.message {
-                    appendOrReplaceMessage(threadId: threadId, message: confirmed)
+                    appendOrReplaceMessage(threadId: resolvedThreadId, message: confirmed)
+                } else if receipt.queued == true, let queueId = receipt.queueId {
+                    // 群里正在发言时服务端将消息入队，立刻展示在待发区并自动尝试实时插话（steer）！
+                    removeMessage(threadId: threadId, id: optimistic.id)
+                    let wasEmpty = (pendingQueuedByThread[resolvedThreadId]?.isEmpty ?? true)
+                    enqueuePending(PendingQueuedMessage(
+                        queueId: queueId,
+                        threadId: resolvedThreadId,
+                        text: fullText,
+                        sendId: sendId,
+                        steering: wasEmpty
+                    ))
+                    if wasEmpty {
+                        await steerPendingQueued(target: target, queueId: queueId, quiet: true)
+                    }
                 }
-                scheduleReplySyncFallback(threadId: threadId, sentAfterMs: nowMs)
+                scheduleReplySyncFallback(threadId: resolvedThreadId, sentAfterMs: nowMs)
             } catch {
                 pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)
                 bannerError = error.localizedDescription
                 Haptics.warning()
             }
+        }
+    }
+
+    /// 主动将排队中的补充消息尝试插入当前正在发言的 Bot 回合（对齐桌面端 `steerGroupQueued` / `steerQueued`）。
+    func steerPendingQueued(target: ChatTarget, queueId: String, quiet: Bool = false) async {
+        guard let client = apiClient else { return }
+        let threadId: String
+        switch target {
+        case .bot(let botId):
+            guard let bot = bots.first(where: { $0.id == botId }) else { return }
+            threadId = bot.threadId
+        case .group(let groupId):
+            guard let group = groups.first(where: { $0.id == groupId }) else { return }
+            threadId = group.threadId
+        }
+        setPendingQueuedState(threadId: threadId, queueId: queueId, steering: true, hint: nil)
+
+        do {
+            let receipt: SteerQueueReceipt
+            switch target {
+            case .bot(let botId):
+                receipt = try await client.steerBotQueued(botId: botId, queueId: queueId, threadId: threadId)
+            case .group(let groupId):
+                receipt = try await client.steerGroupQueued(groupId: groupId, queueId: queueId, threadId: threadId)
+            }
+            let targetThread = receipt.threadId ?? threadId
+            if receipt.steered == true {
+                if let msgs = receipt.messages {
+                    for msg in msgs {
+                        appendOrReplaceMessage(threadId: targetThread, message: msg)
+                    }
+                }
+                let consumed = Set(receipt.queueIds ?? [queueId])
+                removePendingQueued(threadId: targetThread, queueIds: consumed)
+                liveRevision += 1
+                if !quiet { Haptics.success() }
+            } else {
+                let reasonHint: String? = {
+                    if receipt.blockedBy == "images" {
+                        return "含图片消息无法中途插入，将在本轮结束后自动发送"
+                    }
+                    return quiet ? nil : "当前发言不支持中途插入，可点「打断并发送」立刻发出"
+                }()
+                setPendingQueuedState(threadId: targetThread, queueId: queueId, steering: false, hint: reasonHint)
+            }
+        } catch {
+            // 若 404 说明已被服务端自动消费发进聊天流，顺手拉一次最新消息清理掉队列条
+            setPendingQueuedState(threadId: threadId, queueId: queueId, steering: false, hint: nil)
+            if case OpenMausBotAPIError.serverError(let status, _) = error, status == 404 {
+                removePendingQueued(threadId: threadId, queueIds: [queueId])
+                await ensureThreadLoaded(threadId: threadId)
+            } else if !quiet {
+                bannerError = error.localizedDescription
+            }
+        }
+    }
+
+    /// 立即打断当前正在说话的 Bot，让服务端马上放行待发队列里的补充消息进入群聊！
+    func interruptAndSendPendingQueued(for target: ChatTarget) async {
+        await stopWorking(for: target)
+        let threadId: String? = {
+            switch target {
+            case .bot(let id): return bots.first(where: { $0.id == id })?.threadId
+            case .group(let id): return groups.first(where: { $0.id == id })?.threadId
+            }
+        }()
+        if let threadId {
+            // 稍候片刻同步一次确保新发出的队列消息即刻刷新上屏
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                await self?.ensureThreadLoaded(threadId: threadId)
+            }
+        }
+    }
+
+    /// 撤回一条排队中的补充消息，并返回原文方便回填到输入框继续编辑。
+    func cancelPendingQueued(target: ChatTarget, queueId: String) async -> String? {
+        guard let client = apiClient else { return nil }
+        let threadId: String
+        switch target {
+        case .bot(let botId):
+            guard let bot = bots.first(where: { $0.id == botId }) else { return nil }
+            threadId = bot.threadId
+        case .group(let groupId):
+            guard let group = groups.first(where: { $0.id == groupId }) else { return nil }
+            threadId = group.threadId
+        }
+        let savedText = pendingQueuedByThread[threadId]?.first(where: { $0.queueId == queueId })?.text
+        do {
+            switch target {
+            case .bot(let botId):
+                try await client.cancelBotQueued(botId: botId, queueId: queueId, threadId: threadId)
+            case .group(let groupId):
+                try await client.cancelGroupQueued(groupId: groupId, queueId: queueId)
+            }
+            removePendingQueued(threadId: threadId, queueIds: [queueId])
+            Haptics.light()
+            return savedText
+        } catch {
+            if case OpenMausBotAPIError.serverError(let status, _) = error, status == 404 {
+                removePendingQueued(threadId: threadId, queueIds: [queueId])
+                await ensureThreadLoaded(threadId: threadId)
+            } else {
+                bannerError = error.localizedDescription
+            }
+            return nil
         }
     }
 
@@ -1048,26 +1206,96 @@ final class AppStore {
         }
     }
 
-    // MARK: - 内部消息列表合并辅助
+    // MARK: - 内部消息列表合并与队列辅助
+
+    private func enqueuePending(_ item: PendingQueuedMessage) {
+        var list = pendingQueuedByThread[item.threadId] ?? []
+        if !list.contains(where: { $0.queueId == item.queueId }) {
+            list.append(item)
+            pendingQueuedByThread[item.threadId] = list
+        }
+    }
+
+    private func setPendingQueuedState(threadId: String, queueId: String, steering: Bool, hint: String?) {
+        guard var list = pendingQueuedByThread[threadId],
+              let idx = list.firstIndex(where: { $0.queueId == queueId }) else { return }
+        list[idx].steering = steering
+        list[idx].hint = hint
+        pendingQueuedByThread[threadId] = list
+    }
+
+    private func removePendingQueued(threadId: String, queueIds: Set<String>) {
+        guard var list = pendingQueuedByThread[threadId] else { return }
+        list.removeAll { queueIds.contains($0.queueId) }
+        if list.isEmpty {
+            pendingQueuedByThread.removeValue(forKey: threadId)
+        } else {
+            pendingQueuedByThread[threadId] = list
+        }
+    }
+
+    private func consumePendingQueuedIfMatched(threadId: String, message: WireMessage) {
+        guard var list = pendingQueuedByThread[threadId], !list.isEmpty else { return }
+        list.removeAll { item in
+            if let qid = message.queueId, qid == item.queueId { return true }
+            if let sid = message.sendId, let itemSid = item.sendId, sid == itemSid { return true }
+            return false
+        }
+        if list.isEmpty {
+            pendingQueuedByThread.removeValue(forKey: threadId)
+        } else {
+            pendingQueuedByThread[threadId] = list
+        }
+    }
 
     private func mergeTranscript(threadId: String, incoming: [WireMessage], hasMore: Bool?) {
         let existing = messagesByThread[threadId] ?? []
+        let incomingSendIds = Set(incoming.compactMap(\.sendId))
+        let incomingQueueIds = Set(incoming.compactMap(\.queueId))
+
+        // 自动清理已被服务端落盘入流的待发队列消息
+        if var queuedList = pendingQueuedByThread[threadId], !queuedList.isEmpty {
+            queuedList.removeAll { item in
+                incomingQueueIds.contains(item.queueId) || (item.sendId.map { incomingSendIds.contains($0) } ?? false)
+            }
+            if queuedList.isEmpty {
+                pendingQueuedByThread.removeValue(forKey: threadId)
+            } else {
+                pendingQueuedByThread[threadId] = queuedList
+            }
+        }
+
+        let queuedSendIds = Set((pendingQueuedByThread[threadId] ?? []).compactMap(\.sendId))
+        // 保留尚未落盘且未转入队列的在途乐观消息，避免 SSE 刷新瞬间把刚发的消息吞掉
+        let stillInFlightOptimistic = existing.filter { msg in
+            guard msg.isOptimistic else { return false }
+            if let sid = msg.sendId {
+                return !incomingSendIds.contains(sid) && !queuedSendIds.contains(sid)
+            }
+            return true
+        }
+
+        var merged: [WireMessage]
         if !existing.isEmpty,
            !incoming.isEmpty,
            let firstIncomingId = incoming.first?.id,
            let overlapIdx = existing.firstIndex(where: { $0.id == firstIncomingId }),
            overlapIdx > 0 {
             // 保留用户此前上拉加载的更早历史，再用最新尾部刷新重叠段
-            let olderPrefix = Array(existing[..<overlapIdx])
+            let olderPrefix = Array(existing[..<overlapIdx]).filter { !$0.isOptimistic }
             let incomingIds = Set(incoming.map(\.id))
             let dedupedPrefix = olderPrefix.filter { !incomingIds.contains($0.id) }
-            messagesByThread[threadId] = dedupedPrefix + incoming
+            merged = dedupedPrefix + incoming
         } else {
-            messagesByThread[threadId] = incoming
+            merged = incoming
             if let hasMore {
                 hasMoreByThread[threadId] = hasMore
             }
         }
+        if !stillInFlightOptimistic.isEmpty {
+            merged.append(contentsOf: stillInFlightOptimistic)
+        }
+        messagesByThread[threadId] = merged
     }
 
     private func appendOrReplaceMessage(threadId: String, message: WireMessage) {

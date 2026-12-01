@@ -61,6 +61,16 @@ sealed interface ChatTarget {
     }
 }
 
+/** 当 Bot 正在发言时用户追加的补充消息（已上传至服务端排队，支持自动插话、打断立刻发或撤回编辑）。 */
+data class PendingQueuedMessage(
+    val queueId: String,
+    val threadId: String,
+    val text: String,
+    val sendId: String?,
+    val steering: Boolean = false,
+    val hint: String? = null,
+)
+
 /**
  * 全局应用状态中心（1:1 复刻 iOS `AppStore.swift`）：
  * 负责多服务器配对与局域网竞速直连、SSE 逐字节实时事件流、发消息防断流保底同步、
@@ -101,6 +111,8 @@ class AppStore(context: Context) {
     var activeEndpointRttMs by mutableStateOf<Int?>(null)
         private set
     var pendingThinkingThreads by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var pendingQueuedByThread by mutableStateOf<Map<String, List<PendingQueuedMessage>>>(emptyMap())
         private set
     var messagesByThread by mutableStateOf<Map<String, List<WireMessage>>>(emptyMap())
         private set
@@ -297,6 +309,7 @@ class AppStore(context: Context) {
         sseCursor = null
         liveEngine.reset()
         messagesByThread = emptyMap()
+        pendingQueuedByThread = emptyMap()
         connect(profile, token)
     }
 
@@ -318,6 +331,7 @@ class AppStore(context: Context) {
         bots = emptyList()
         groups = emptyList()
         messagesByThread = emptyMap()
+        pendingQueuedByThread = emptyMap()
         hasMoreByThread = emptyMap()
         liveEngine.reset()
         connectionState = ConnectionState.Disconnected
@@ -445,6 +459,8 @@ class AppStore(context: Context) {
             is ServerFrame.Message -> {
                 if (!frame.message.isUser) {
                     pendingThinkingThreads = pendingThinkingThreads - frame.threadId
+                } else {
+                    consumePendingQueuedIfMatched(frame.threadId, frame.message)
                 }
                 liveEngine.noteSavedMessage(frame.threadId, frame.message)
                 appendOrReplaceMessage(frame.threadId, frame.message)
@@ -604,9 +620,36 @@ class AppStore(context: Context) {
                 appendOrReplaceMessage(threadId, optimistic)
                 pendingThinkingThreads = pendingThinkingThreads + threadId
                 try {
-                    val receipt = client.sendBotMessage(bot.id, threadId, fullText, sendId, replyToId)
-                    receipt.message?.let { appendOrReplaceMessage(threadId, it) }
-                    scheduleReplySyncFallback(threadId, nowMs)
+                    val receipt = client.sendBotMessage(
+                        botId = bot.id,
+                        threadId = threadId,
+                        text = fullText,
+                        sendId = sendId,
+                        replyToId = replyToId,
+                        followUp = if (bot.isWorking) "steer" else null,
+                    )
+                    val resolvedThreadId = receipt.threadId ?: threadId
+                    val confirmed = receipt.message
+                    val qid = receipt.queueId
+                    if (confirmed != null) {
+                        appendOrReplaceMessage(resolvedThreadId, confirmed)
+                    } else if (receipt.queued == true && !qid.isNullOrEmpty()) {
+                        removeMessage(threadId, optimistic.id)
+                        val wasEmpty = pendingQueuedByThread[resolvedThreadId].isNullOrEmpty()
+                        enqueuePending(
+                            PendingQueuedMessage(
+                                queueId = qid,
+                                threadId = resolvedThreadId,
+                                text = fullText,
+                                sendId = sendId,
+                                steering = wasEmpty,
+                            )
+                        )
+                        if (wasEmpty) {
+                            steerPendingQueued(target, qid, quiet = true)
+                        }
+                    }
+                    scheduleReplySyncFallback(resolvedThreadId, nowMs)
                 } catch (e: Throwable) {
                     pendingThinkingThreads = pendingThinkingThreads - threadId
                     removeMessage(threadId, optimistic.id)
@@ -629,14 +672,113 @@ class AppStore(context: Context) {
                 pendingThinkingThreads = pendingThinkingThreads + threadId
                 try {
                     val receipt = client.sendGroupMessage(group.id, threadId, fullText, sendId, replyToId, mentions)
-                    receipt.message?.let { appendOrReplaceMessage(threadId, it) }
-                    scheduleReplySyncFallback(threadId, nowMs)
+                    val resolvedThreadId = receipt.threadId ?: threadId
+                    val confirmed = receipt.message
+                    val qid = receipt.queueId
+                    if (confirmed != null) {
+                        appendOrReplaceMessage(resolvedThreadId, confirmed)
+                    } else if (receipt.queued == true && !qid.isNullOrEmpty()) {
+                        removeMessage(threadId, optimistic.id)
+                        val wasEmpty = pendingQueuedByThread[resolvedThreadId].isNullOrEmpty()
+                        enqueuePending(
+                            PendingQueuedMessage(
+                                queueId = qid,
+                                threadId = resolvedThreadId,
+                                text = fullText,
+                                sendId = sendId,
+                                steering = wasEmpty,
+                            )
+                        )
+                        if (wasEmpty) {
+                            steerPendingQueued(target, qid, quiet = true)
+                        }
+                    }
+                    scheduleReplySyncFallback(resolvedThreadId, nowMs)
                 } catch (e: Throwable) {
                     pendingThinkingThreads = pendingThinkingThreads - threadId
                     removeMessage(threadId, optimistic.id)
                     bannerError = e.localizedMessage ?: "发送失败"
                 }
             }
+        }
+    }
+
+    /** 主动尝试将排队中的补充消息直接插入当前正在说话的 Bot 回合。 */
+    suspend fun steerPendingQueued(target: ChatTarget, queueId: String, quiet: Boolean = false) {
+        val client = apiClient ?: return
+        val threadId = when (target) {
+            is ChatTarget.Bot -> bots.firstOrNull { it.id == target.botId }?.threadId ?: return
+            is ChatTarget.Group -> groups.firstOrNull { it.id == target.groupId }?.threadId ?: return
+        }
+        setPendingQueuedState(threadId, queueId, steering = true, hint = null)
+        try {
+            val receipt = when (target) {
+                is ChatTarget.Bot -> client.steerBotQueued(target.botId, queueId, threadId)
+                is ChatTarget.Group -> client.steerGroupQueued(target.groupId, queueId, threadId)
+            }
+            val targetThread = receipt.threadId ?: threadId
+            if (receipt.steered == true) {
+                receipt.messages?.forEach { appendOrReplaceMessage(targetThread, it) }
+                val consumed = (receipt.queueIds ?: listOf(queueId)).toSet()
+                removePendingQueued(targetThread, consumed)
+                liveRevision++
+            } else {
+                val reasonHint = when {
+                    receipt.blockedBy == "images" -> "含图片消息无法中途插入，将在本轮结束后自动发送"
+                    quiet -> null
+                    else -> "当前发言不支持中途插入，可点「打断发送」立刻发出"
+                }
+                setPendingQueuedState(targetThread, queueId, steering = false, hint = reasonHint)
+            }
+        } catch (e: Throwable) {
+            setPendingQueuedState(threadId, queueId, steering = false, hint = null)
+            if (e is OpenMausBotApiException.ServerError && e.status == 404) {
+                removePendingQueued(threadId, setOf(queueId))
+                ensureThreadLoaded(threadId)
+            } else if (!quiet) {
+                bannerError = e.localizedMessage ?: "插入对话失败"
+            }
+        }
+    }
+
+    /** 立即打断当前正在说话的 Bot，让服务端马上把待发队列里的补充消息发进对话。 */
+    suspend fun interruptAndSendPendingQueued(target: ChatTarget) {
+        stopWorking(target)
+        val threadId = when (target) {
+            is ChatTarget.Bot -> bots.firstOrNull { it.id == target.botId }?.threadId
+            is ChatTarget.Group -> groups.firstOrNull { it.id == target.groupId }?.threadId
+        }
+        if (threadId != null) {
+            scope.launch {
+                delay(700L)
+                ensureThreadLoaded(threadId)
+            }
+        }
+    }
+
+    /** 撤回一条排队中的补充消息并返回原文，便于自动回填到输入框继续编辑。 */
+    suspend fun cancelPendingQueued(target: ChatTarget, queueId: String): String? {
+        val client = apiClient ?: return null
+        val threadId = when (target) {
+            is ChatTarget.Bot -> bots.firstOrNull { it.id == target.botId }?.threadId ?: return null
+            is ChatTarget.Group -> groups.firstOrNull { it.id == target.groupId }?.threadId ?: return null
+        }
+        val savedText = pendingQueuedByThread[threadId]?.firstOrNull { it.queueId == queueId }?.text
+        return try {
+            when (target) {
+                is ChatTarget.Bot -> client.cancelBotQueued(target.botId, queueId, threadId)
+                is ChatTarget.Group -> client.cancelGroupQueued(target.groupId, queueId)
+            }
+            removePendingQueued(threadId, setOf(queueId))
+            savedText
+        } catch (e: Throwable) {
+            if (e is OpenMausBotApiException.ServerError && e.status == 404) {
+                removePendingQueued(threadId, setOf(queueId))
+                ensureThreadLoaded(threadId)
+            } else {
+                bannerError = e.localizedMessage ?: "撤回失败"
+            }
+            null
         }
     }
 
@@ -983,15 +1125,82 @@ class AppStore(context: Context) {
         speakingMessageId = null
     }
 
-    // MARK: - 内部消息合并
+    // MARK: - 内部消息合并与待发队列同步
+
+    private fun enqueuePending(item: PendingQueuedMessage) {
+        val current = pendingQueuedByThread[item.threadId].orEmpty()
+        if (current.none { it.queueId == item.queueId }) {
+            pendingQueuedByThread = pendingQueuedByThread + (item.threadId to (current + item))
+        }
+    }
+
+    private fun setPendingQueuedState(threadId: String, queueId: String, steering: Boolean, hint: String?) {
+        val current = pendingQueuedByThread[threadId] ?: return
+        val next = current.map { item ->
+            if (item.queueId == queueId) item.copy(steering = steering, hint = hint) else item
+        }
+        pendingQueuedByThread = pendingQueuedByThread + (threadId to next)
+    }
+
+    private fun removePendingQueued(threadId: String, queueIds: Set<String>) {
+        val current = pendingQueuedByThread[threadId] ?: return
+        val next = current.filterNot { queueIds.contains(it.queueId) }
+        pendingQueuedByThread = if (next.isEmpty()) {
+            pendingQueuedByThread - threadId
+        } else {
+            pendingQueuedByThread + (threadId to next)
+        }
+    }
+
+    private fun consumePendingQueuedIfMatched(threadId: String, message: WireMessage) {
+        val current = pendingQueuedByThread[threadId] ?: return
+        if (current.isEmpty()) return
+        val next = current.filterNot { item ->
+            (!message.queueId.isNullOrEmpty() && message.queueId == item.queueId) ||
+                (!message.sendId.isNullOrEmpty() && !item.sendId.isNullOrEmpty() && message.sendId == item.sendId)
+        }
+        if (next.size != current.size) {
+            pendingQueuedByThread = if (next.isEmpty()) {
+                pendingQueuedByThread - threadId
+            } else {
+                pendingQueuedByThread + (threadId to next)
+            }
+        }
+    }
 
     private fun mergeTranscript(threadId: String, incoming: List<WireMessage>, hasMore: Boolean?) {
         val existing = messagesByThread[threadId].orEmpty()
-        val merged = if (existing.isNotEmpty() && incoming.isNotEmpty()) {
+        val incomingSendIds = incoming.mapNotNullTo(HashSet()) { it.sendId }
+        val incomingQueueIds = incoming.mapNotNullTo(HashSet()) { it.queueId }
+
+        val queuedList = pendingQueuedByThread[threadId]
+        if (!queuedList.isNullOrEmpty()) {
+            val remaining = queuedList.filterNot { item ->
+                incomingQueueIds.contains(item.queueId) || (item.sendId != null && incomingSendIds.contains(item.sendId))
+            }
+            if (remaining.size != queuedList.size) {
+                pendingQueuedByThread = if (remaining.isEmpty()) {
+                    pendingQueuedByThread - threadId
+                } else {
+                    pendingQueuedByThread + (threadId to remaining)
+                }
+            }
+        }
+
+        val queuedSendIds = pendingQueuedByThread[threadId].orEmpty().mapNotNullTo(HashSet()) { it.sendId }
+        val stillInFlightOptimistic = existing.filter { msg ->
+            if (!msg.isOptimistic) false
+            else {
+                val sid = msg.sendId
+                sid == null || (!incomingSendIds.contains(sid) && !queuedSendIds.contains(sid))
+            }
+        }
+
+        val baseMerged = if (existing.isNotEmpty() && incoming.isNotEmpty()) {
             val firstId = incoming.first().id
             val overlap = existing.indexOfFirst { it.id == firstId }
             if (overlap > 0) {
-                val olderPrefix = existing.subList(0, overlap)
+                val olderPrefix = existing.subList(0, overlap).filterNot { it.isOptimistic }
                 val incomingIds = incoming.mapTo(HashSet()) { it.id }
                 olderPrefix.filterNot { incomingIds.contains(it.id) } + incoming
             } else {
@@ -1000,6 +1209,7 @@ class AppStore(context: Context) {
         } else {
             incoming
         }
+        val merged = if (stillInFlightOptimistic.isNotEmpty()) baseMerged + stillInFlightOptimistic else baseMerged
         messagesByThread = messagesByThread + (threadId to merged)
         if (hasMore != null && existing.isEmpty()) {
             hasMoreByThread = hasMoreByThread + (threadId to hasMore)

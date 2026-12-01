@@ -7,6 +7,10 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -60,7 +65,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +102,7 @@ import dev.openmausbot.android.core.text.AttachmentMarkup
 import dev.openmausbot.android.core.text.ParsedInlineAttachment
 import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.state.ChatTarget
+import dev.openmausbot.android.state.PendingQueuedMessage
 import dev.openmausbot.android.state.SpeechDictationController
 import dev.openmausbot.android.ui.components.AuthenticatedImage
 import dev.openmausbot.android.ui.components.BotMascotAvatar
@@ -345,16 +354,82 @@ fun ChatConversationScreen(
         }
     }
 
+    val pendingQueued = store.pendingQueuedByThread[threadId].orEmpty()
+
+    var isPinnedToBottom by remember(threadId) { mutableStateOf(true) }
+    var unreadBelowCount by remember(threadId) { mutableIntStateOf(0) }
+    var seenTextIds by remember(threadId) { mutableStateOf<Set<String>>(emptySet()) }
+    var suppressUnpinUntilMs by remember(threadId) { mutableLongStateOf(System.currentTimeMillis() + 600L) }
+
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            lastVisible.index >= total - 2 && (lastVisible.offset + lastVisible.size <= info.viewportEndOffset + 120)
+        }
+    }
+
+    LaunchedEffect(isAtBottom, listState.isScrollInProgress) {
+        if (!isAtBottom) {
+            if (listState.isScrollInProgress) {
+                // 用户手指主动上翻看其他 Bot 长文时，立刻解除自动跟随，绝不抢拉
+                suppressUnpinUntilMs = 0L
+                isPinnedToBottom = false
+            } else if (System.currentTimeMillis() >= suppressUnpinUntilMs) {
+                isPinnedToBottom = false
+            }
+        } else {
+            isPinnedToBottom = true
+            if (unreadBelowCount != 0) unreadBelowCount = 0
+        }
+    }
+
+    val savedTextMessageIds = remember(messages) {
+        messages.filter { it.kind == "text" && !it.isLivePlaceholder }.map { it.id }
+    }
+
+    LaunchedEffect(savedTextMessageIds) {
+        val currentIds = savedTextMessageIds.toHashSet()
+        if (seenTextIds.isNotEmpty()) {
+            val newlyArrivedBotCount = messages.count {
+                it.kind == "text" && !it.isLivePlaceholder && !it.isUser && !seenTextIds.contains(it.id)
+            }
+            if (newlyArrivedBotCount > 0 && !isPinnedToBottom) {
+                unreadBelowCount += newlyArrivedBotCount
+            }
+        }
+        seenTextIds = currentIds
+    }
+
     LaunchedEffect(threadId) {
         if (threadId.isEmpty()) return@LaunchedEffect
+        isPinnedToBottom = true
+        unreadBelowCount = 0
+        suppressUnpinUntilMs = System.currentTimeMillis() + 600L
         store.ensureThreadLoaded(threadId)
         store.markRead(target)
     }
 
     LaunchedEffect(feed.entries.size, shouldShowWorkingRow, store.liveRevision) {
+        if (!isPinnedToBottom) return@LaunchedEffect
         val total = listState.layoutInfo.totalItemsCount
         if (total > 0) {
             listState.scrollToItem(total - 1)
+        }
+    }
+
+    fun jumpToBottom(animated: Boolean = true) {
+        isPinnedToBottom = true
+        unreadBelowCount = 0
+        suppressUnpinUntilMs = System.currentTimeMillis() + 550L
+        scope.launch {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                if (animated) listState.animateScrollToItem(total - 1)
+                else listState.scrollToItem(total - 1)
+            }
         }
     }
 
@@ -370,6 +445,7 @@ fun ChatConversationScreen(
         pendingAttachments = emptyList()
         replyToMessage = null
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        jumpToBottom(animated = true)
         scope.launch {
             store.sendMessage(target, textToSend, attToSend, replyId, mentions)
         }
@@ -543,26 +619,112 @@ fun ChatConversationScreen(
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
-        // 底部无分割线渐隐托底 + 一体化悬浮胶囊输入栏
+        // 底部容器：上层透明槽放右下角「一键回到底部」毛玻璃悬浮钮，下层为无分割线渐隐托底 + 补充排队条 + 一体化胶囊输入栏
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            c.appBackground.copy(alpha = 0.88f),
-                            c.appBackground,
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AnimatedVisibility(
+                visible = !isPinnedToBottom,
+                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .padding(end = 16.dp),
+            ) {
+                if (unreadBelowCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .grokFloatingGlass(CircleShape, elevation = 8.dp)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                jumpToBottom(animated = true)
+                            }
+                            .padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            tint = c.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "${if (unreadBelowCount > 99) "99+" else "$unreadBelowCount"} 条新消息",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.primaryInk,
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .grokFloatingGlass(CircleShape, elevation = 8.dp)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                jumpToBottom(animated = true)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "回到底部",
+                            tint = c.primaryInk,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                c.appBackground.copy(alpha = 0.88f),
+                                c.appBackground,
+                            )
                         )
                     )
-                )
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(top = 8.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (mentionSuggestions.isNotEmpty()) {
+                    .padding(top = 8.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (pendingQueued.isNotEmpty()) {
+                    PendingQueuedStrip(
+                        items = pendingQueued,
+                        isWorking = isWorking,
+                        onSteer = { qid ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.steerPendingQueued(target, qid, quiet = false) }
+                        },
+                        onInterruptAndSend = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            scope.launch { store.interruptAndSendPendingQueued(target) }
+                        },
+                        onCancel = { qid ->
+                            scope.launch {
+                                val restored = store.cancelPendingQueued(target, qid)
+                                if (!restored.isNullOrEmpty()) {
+                                    val clean = AttachmentMarkup.split(restored).displayText
+                                    if (clean.isNotEmpty()) {
+                                        draftText = if (draftText.isEmpty()) clean else "$clean\n$draftText"
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+
+                if (mentionSuggestions.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -883,6 +1045,7 @@ fun ChatConversationScreen(
                         }
                     }
                 }
+            }
             }
         }
 
@@ -1370,6 +1533,15 @@ private fun ChatMessageRow(
             }
         }
 
+        if (message.isUser && message.steered == true) {
+            Text(
+                text = "已中途插入",
+                fontSize = 11.sp,
+                color = c.tertiaryInk,
+                modifier = Modifier.padding(end = 6.dp),
+            )
+        }
+
         // 表情回应胶囊
         val reactions = message.reactions
         if (!reactions.isNullOrEmpty()) {
@@ -1394,6 +1566,130 @@ private fun ChatMessageRow(
                             Text(text = "$count", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = c.secondaryInk)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingQueuedStrip(
+    items: List<PendingQueuedMessage>,
+    isWorking: Boolean,
+    onSteer: (String) -> Unit,
+    onInterruptAndSend: () -> Unit,
+    onCancel: (String) -> Unit,
+) {
+    val c = LocalGrokColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items.forEachIndexed { index, item ->
+            val isHead = index == 0
+            val preview = AttachmentMarkup.split(item.text).displayText.ifEmpty { "（附件消息）" }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .grokFloatingGlass(RoundedCornerShape(16.dp), elevation = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (item.steering) {
+                        CircularProgressIndicator(
+                            strokeWidth = 1.8.dp,
+                            color = c.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = when {
+                                item.steering -> "正在插入当前对话…"
+                                isHead -> "已收到补充 · 待发送"
+                                else -> "排队第 ${index + 1} 条"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.secondaryInk,
+                        )
+                        Text(
+                            text = preview,
+                            fontSize = 13.sp,
+                            color = c.primaryInk,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (isHead && !item.steering) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(c.accent)
+                                .clickable { onSteer(item.queueId) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "插话",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                        }
+                        if (isWorking) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(c.raisedSurface)
+                                    .clickable(onClick = onInterruptAndSend)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "打断发送",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.primaryInk,
+                                )
+                            }
+                        }
+                    }
+
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "撤回并编辑",
+                        tint = c.tertiaryInk,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { onCancel(item.queueId) },
+                    )
+                }
+
+                val hint = item.hint
+                if (!hint.isNullOrEmpty()) {
+                    Text(
+                        text = hint,
+                        fontSize = 11.sp,
+                        color = c.tertiaryInk,
+                        modifier = Modifier.padding(start = 22.dp),
+                    )
                 }
             }
         }

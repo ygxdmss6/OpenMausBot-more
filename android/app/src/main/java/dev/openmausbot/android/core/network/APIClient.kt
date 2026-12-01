@@ -31,8 +31,9 @@ import java.util.concurrent.TimeUnit
 
 // 顶层私有序列化请求体（避免局部类 @Serializable 编译报错）
 @Serializable private data class PairBody(val credential: String, val code: String, val deviceName: String, val pairRequestId: String)
-@Serializable private data class BotMessageBody(val text: String, val threadId: String, val sendId: String, val replyToId: String? = null)
+@Serializable private data class BotMessageBody(val text: String, val threadId: String, val sendId: String, val replyToId: String? = null, val followUp: String? = null)
 @Serializable private data class GroupMessageBody(val text: String, val threadId: String, val sendId: String, val mode: String = "chat", val replyToId: String? = null, val mentions: List<String>? = null)
+@Serializable private data class ThreadOnlyBody(val threadId: String)
 @Serializable private data class InterruptBody(val threadId: String, val stopId: String)
 @Serializable private data class MarkReadBody(val threadId: String)
 @Serializable private data class RespondBody(val requestId: String, val behavior: String, val message: String? = null, val always: Boolean = false)
@@ -161,9 +162,10 @@ class APIClient(
         text: String,
         sendId: String,
         replyToId: String? = null,
+        followUp: String? = null,
     ): SendMessageReceipt = postJson(
         "/api/bots/${encodeSegment(botId)}/messages",
-        BotMessageBody(text, threadId, sendId, replyToId),
+        BotMessageBody(text, threadId, sendId, replyToId, followUp),
     )
 
     suspend fun sendGroupMessage(
@@ -177,6 +179,37 @@ class APIClient(
         "/api/groups/${encodeSegment(groupId)}/messages",
         GroupMessageBody(text, threadId, sendId, "chat", replyToId, mentions?.takeIf { it.isNotEmpty() }),
     )
+
+    /** 把排队中的群聊补充消息直接插入当前正在说话的 Bot 回合（对齐桌面端 steerGroupQueued）。 */
+    suspend fun steerGroupQueued(
+        groupId: String,
+        queueId: String,
+        threadId: String,
+    ): SteerQueueReceipt = postJson(
+        "/api/groups/${encodeSegment(groupId)}/queue/${encodeSegment(queueId)}/steer",
+        ThreadOnlyBody(threadId),
+    )
+
+    /** 取消一条排队中的群聊补充消息。 */
+    suspend fun cancelGroupQueued(groupId: String, queueId: String) {
+        executeRaw("DELETE", "/api/groups/${encodeSegment(groupId)}/queue/${encodeSegment(queueId)}")
+    }
+
+    /** 把排队中的单聊补充消息直接插入当前正在运行的回合。 */
+    suspend fun steerBotQueued(
+        botId: String,
+        queueId: String,
+        threadId: String,
+    ): SteerQueueReceipt = postJson(
+        "/api/bots/${encodeSegment(botId)}/queue/${encodeSegment(queueId)}/steer",
+        ThreadOnlyBody(threadId),
+    )
+
+    /** 取消一条排队中的单聊补充消息。 */
+    suspend fun cancelBotQueued(botId: String, queueId: String, threadId: String) {
+        val payload = WireJson.encodeToString(ThreadOnlyBody(threadId))
+        executeRaw("DELETE", "/api/bots/${encodeSegment(botId)}/queue/${encodeSegment(queueId)}", rawJsonBody = payload)
+    }
 
     suspend fun interruptBot(botId: String, threadId: String, stopId: String = UUID.randomUUID().toString()) {
         postEmpty("/api/bots/${encodeSegment(botId)}/interrupt", InterruptBody(threadId, stopId))
@@ -503,7 +536,7 @@ class APIClient(
         }
         when (method) {
             "GET" -> builder.get()
-            "DELETE" -> builder.delete()
+            "DELETE" -> if (rawJsonBody != null) builder.delete(rawJsonBody.toRequestBody(jsonMedia)) else builder.delete()
             "POST" -> builder.post((rawJsonBody ?: "{}").toRequestBody(jsonMedia))
             "PATCH" -> builder.patch((rawJsonBody ?: "{}").toRequestBody(jsonMedia))
             else -> builder.method(method, rawJsonBody?.toRequestBody(jsonMedia))
