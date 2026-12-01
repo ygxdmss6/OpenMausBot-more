@@ -1,0 +1,205 @@
+name: iOS Native Build & IPA
+
+on:
+  push:
+    branches:
+      - main
+      - ui-reskin
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "是否更新 ios-latest 预发布版本（供 SideStore 订阅更新）"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: 编译与打包 iOS 原生应用
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 查看 Xcode 与 Swift 环境
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: 运行 OpenMausBotCore 单元测试
+        working-directory: ios/OpenMausBotCore
+        run: |
+          swift test
+          swift run OpenMausBotCoreSelfTest
+
+      - name: 安装 XcodeGen 并生成 Xcode 工程
+        working-directory: ios
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: 编译 iOS 真机 Release 包（arm64 无签名）
+        working-directory: ios
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          mkdir -p build
+          xcodebuild \
+            -project OpenMausBot.xcodeproj \
+            -scheme OpenMausBot \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            MARKETING_VERSION="1.0.${BUILD_NUMBER}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: 打包无签名 IPA 与 SideStore 订阅源
+        working-directory: ios
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/OpenMausBot.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/OpenMausBot"
+
+          rm -rf build/ipa-stage build/OpenMausBot-unsigned.ipa
+          mkdir -p build/ipa-stage/Payload
+          cp -R "$APP_PATH" build/ipa-stage/Payload/OpenMausBot.app
+          (cd build/ipa-stage && zip -qr ../OpenMausBot-unsigned.ipa Payload)
+
+          IPA_PATH="build/OpenMausBot-unsigned.ipa"
+          IPA_SIZE=$(stat -f%z "$IPA_PATH")
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          COMMIT_SHORT=$(git rev-parse --short HEAD)
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '"' "'" | head -c 160)
+          cp Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png build/AppIcon-1024.png
+
+          python3 - "$IPA_SIZE" "$BUILD_NUMBER" "$BUILD_DATE" "$GH_REPO" "$COMMIT_SHORT" "$COMMIT_MSG" <<'PY'
+          import json, sys
+
+          ipa_size = int(sys.argv[1])
+          build_num = sys.argv[2]
+          build_date = sys.argv[3]
+          repo = sys.argv[4]
+          commit_short = sys.argv[5]
+          commit_msg = sys.argv[6]
+          version = f"1.0.{build_num}"
+          release_base = f"https://github.com/{repo}/releases/download/ios-latest"
+
+          source = {
+              "name": "OpenMausBot iOS",
+              "subtitle": "纯原生 SwiftUI 多助手群聊客户端",
+              "description": "面向 OpenMausBot 的原生 iPhone 客户端，支持多 Bot 并发流式回复、原生 Markdown 排版、扫码配对与群设置管理。",
+              "identifier": "dev.openmausbot.sidestore",
+              "sourceURL": f"{release_base}/sidestore-source.json",
+              "iconURL": f"{release_base}/AppIcon-1024.png",
+              "tintColor": "#111111",
+              "apps": [
+                  {
+                      "name": "OpenMausBot",
+                      "bundleIdentifier": "dev.openmausbot.ios",
+                      "developerName": "OpenMausBot",
+                      "subtitle": "纯原生多 AI 助手协作客户端",
+                      "localizedDescription": "支持单聊与多 Bot 真并发群聊、流式打字、原生审批卡片、自定义群头像与扫码一键配对。",
+                      "iconURL": f"{release_base}/AppIcon-1024.png",
+                      "tintColor": "#111111",
+                      "category": "productivity",
+                      "versions": [
+                          {
+                              "version": version,
+                              "buildVersion": build_num,
+                              "date": build_date,
+                              "localizedDescription": f"构建 #{build_num} ({commit_short})：{commit_msg}",
+                              "downloadURL": f"{release_base}/OpenMausBot-unsigned.ipa",
+                              "size": ipa_size,
+                              "minOSVersion": "17.0",
+                          }
+                      ],
+                      "appPermissions": {
+                          "entitlements": [],
+                          "privacy": {
+                              "NSCameraUsageDescription": "用于扫描电脑端 OpenMausBot 配对二维码，快速建立连接。",
+                              "NSPhotoLibraryUsageDescription": "用于选择图片发送给对话中的助手，或上传自定义群聊头像。",
+                              "NSLocalNetworkUsageDescription": "用于在局域网内高速直连您的 OpenMausBot 服务端，实现低延迟流式对话。",
+                          },
+                      },
+                  }
+              ],
+          }
+          with open("build/sidestore-source.json", "w", encoding="utf-8") as f:
+              json.dump(source, f, ensure_ascii=False, indent=2)
+          PY
+
+          echo "IPA 构建成功：$IPA_PATH (${IPA_SIZE} 字节)"
+          ls -lh build/OpenMausBot-unsigned.ipa build/sidestore-source.json
+
+      - name: 上传构建产物（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMausBot-iOS-build-${{ github.run_number }}
+          path: |
+            ios/build/OpenMausBot-unsigned.ipa
+            ios/build/sidestore-source.json
+          retention-days: 30
+
+      - name: 发布至 ios-latest 预发布版本（供 SideStore 一键更新）
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          COMMIT_SHORT=$(git rev-parse --short HEAD)
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          NOTES=$(cat <<EOF
+          纯原生 SwiftUI iOS 客户端自动构建产物（版本 \`1.0.${BUILD_NUMBER}\`，提交 \`${COMMIT_SHORT}\`）。
+
+          - 变更说明：${COMMIT_MSG}
+          - 安装方式：
+            1. 手机安装 **SideStore** 后，添加订阅源链接：
+               \`https://github.com/${{ github.repository }}/releases/download/ios-latest/sidestore-source.json\`
+            2. 或直接下载下方 \`OpenMausBot-unsigned.ipa\` 通过 SideStore / AltStore / Sideloadly 导入安装。
+          EOF
+          )
+
+          if gh release view ios-latest >/dev/null 2>&1; then
+            gh release edit ios-latest \
+              --title "OpenMausBot iOS 最新构建 (1.0.${BUILD_NUMBER})" \
+              --notes "$NOTES" \
+              --prerelease \
+              --target "$GITHUB_SHA"
+            gh release upload ios-latest \
+              ios/build/OpenMausBot-unsigned.ipa \
+              ios/build/sidestore-source.json \
+              ios/build/AppIcon-1024.png \
+              --clobber
+          else
+            gh release create ios-latest \
+              ios/build/OpenMausBot-unsigned.ipa \
+              ios/build/sidestore-source.json \
+              ios/build/AppIcon-1024.png \
+              --title "OpenMausBot iOS 最新构建 (1.0.${BUILD_NUMBER})" \
+              --notes "$NOTES" \
+              --prerelease \
+              --target "$GITHUB_SHA"
+          fi
