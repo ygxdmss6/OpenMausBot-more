@@ -83,6 +83,7 @@ export interface BrowserHostDeps {
   store(): Pick<Store, "bots" | "bot" | "botByThread">;
   turnResources: Pick<TurnResources, "free" | "holder" | "onClaim">;
   activeInternalGenerationByThread: ReadonlyMap<string, string>;
+  isGenerationActive?: (threadId: string, generation: string) => boolean;
   mintInternalCapability(capability: {
     botId: string; threadId: string; generation: string; browserSession: string; kind: "browser";
     depth: number; skillAuthoring: boolean; createdBots: number; openedThreads: number;
@@ -140,7 +141,8 @@ export function sandboxInUse(runtime: Pick<BrowserRuntime, "working">, session: 
 const BROWSER_IDLE_FLOOR_MS = 60_000;
 
 export function createBrowserHost(deps: BrowserHostDeps) {
-  const { cfg, turnResources, activeInternalGenerationByThread, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, PORT } = deps;
+  const { cfg, turnResources, activeInternalGenerationByThread, isGenerationActive, mintInternalCapability, DESKTOP_MANAGED, CLOUD_HOME, PORT } = deps;
+  const generationIsActive = isGenerationActive ?? ((threadId: string, generation: string) => activeInternalGenerationByThread.get(threadId) === generation);
   chromeLauncher.setLanguageProvider(deps.language);
   const store: Pick<Store, "bots" | "bot" | "botByThread"> = { get bots() { return deps.store().bots; }, bot: (id: string) => deps.store().bot(id),
     botByThread: (threadId: string) => deps.store().botByThread(threadId) };
@@ -642,7 +644,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
       const current = store.bot(botId);
       return !!current && current.browser !== false && builtInBrowserEnabled(cfg)
         && currentBrowserSession(current.id, current.browserProfile, audience) === session
-        && (!turn || activeInternalGenerationByThread.get(turn.threadId) === turn.generation);
+        && (!turn || generationIsActive(turn.threadId, turn.generation));
     } });
     if (!turn) return { profile: partitionId, session, spec, integration: spec };
     return { profile: partitionId, session, spec, integration: turnIntegration(botId, session, turn) };

@@ -42,6 +42,7 @@ import { bulkDeleteThreadIds, outsideClosedScope, type BulkDeleteRefusal } from 
 import { FORK_BUSY, FORK_NO_TEXT, parseForkRequest } from "./fork-request.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 import { sawThread } from "../thread-presence.ts";
+import { isRoomLaneOf } from "../room-lanes.ts";
 import { readThreadNotifications, type NotificationListed } from "./notifications.ts";
 
 export type MessagePage = { messages: Array<Message | Record<string, unknown>>; hasMore?: boolean; activeLeafId: string | null };
@@ -566,11 +567,16 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       }
       const current = store.group(group.id);
       if (!current) return json(res, 404, { error: "no such room" });
+      const activeSpeakers = [...groupSpeakers.entries()]
+        .filter(([key]) => isRoomLaneOf(key, targetThreadId))
+        .map(([execThreadId, entry]) => ({ execThreadId, botId: entry.botId }));
+      const singleSpeaker = activeSpeakers.length === 1 ? activeSpeakers[0] : undefined;
       const speakerBotId =
-        groupSpeakers.get(targetThreadId)?.botId ??
-        (targetThreadId === current.threadId ? current.busyBotId : undefined);
+        singleSpeaker?.botId ??
+        (activeSpeakers.length === 0 && targetThreadId === current.threadId ? current.busyBotId : undefined);
+      const steerExecThreadId = singleSpeaker?.execThreadId ?? targetThreadId;
       const speaker = speakerBotId ? store.bot(speakerBotId) : undefined;
-      const instance = speaker ? runningTurnInstance(speaker, targetThreadId) : undefined;
+      const instance = speaker ? runningTurnInstance(speaker, steerExecThreadId) : undefined;
       // Hold the queue atomically: the room's settle drains it or this request steers its head, never both.
       const held = holdChannelQueue(current.id, targetThreadId, m[2]);
       if (!held) return json(res, 404, { error: "no such queued message" });
@@ -633,14 +639,14 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
       }
       const steered: SteerOutcome = instance?.adapter.steer
         ? await (steerInput.images.length > 0
-            ? instance.adapter.steer(targetThreadId, foldedPrompt, steerInput.images)
-            : instance.adapter.steer(targetThreadId, foldedPrompt))
+            ? instance.adapter.steer(steerExecThreadId, foldedPrompt, steerInput.images)
+            : instance.adapter.steer(steerExecThreadId, foldedPrompt))
             .catch((): SteerOutcome => "indeterminate")
         : "refused";
       // The steer awaited adapter work: re-read every ownership invariant before writing anything.
       const after = store.group(current.id);
       const afterSpeakerBotId = after
-        ? groupSpeakers.get(targetThreadId)?.botId ??
+        ? groupSpeakers.get(steerExecThreadId)?.botId ??
           (targetThreadId === after.threadId ? after.busyBotId : undefined)
         : undefined;
       // "indeterminate" never restores: the words may already be in the live turn, and a replay would run them twice.
@@ -721,24 +727,27 @@ export function createChannelRoutes(deps: ChannelRouteDeps): RouteHandler {
             ? [...new Set(activeOperations.map((operation) => operation.threadId))]
             : [group.threadId];
         const interruptTargets = targetThreadIds.map((threadId) => {
-          const speaker = groupSpeakers.get(threadId);
-          const busy = speaker
-            ? store.bot(speaker.botId)
-            : threadId === group.threadId && group.busyBotId
-              ? store.bot(group.busyBotId)
-              : undefined;
-          return {
-            threadId,
-            instance: busy ? runningTurnInstance(busy, threadId) : undefined,
-          };
+          const lanes = [...groupSpeakers.entries()]
+            .filter(([key]) => isRoomLaneOf(key, threadId))
+            .map(([execThreadId, speaker]) => {
+              const busy = store.bot(speaker.botId);
+              return { execThreadId, instance: busy ? runningTurnInstance(busy, execThreadId) : undefined };
+            });
+          if (lanes.length === 0 && threadId === group.threadId && group.busyBotId) {
+            const busy = store.bot(group.busyBotId);
+            lanes.push({ execThreadId: threadId, instance: busy ? runningTurnInstance(busy, threadId) : undefined });
+          }
+          return { threadId, lanes };
         });
         const refusal = targetThreadIds.map((threadId) => owners.stopRefusal(auth, threadId)).find(Boolean);
         if (refusal) return { status: 403, body: { error: refusal, code: "stop_not_yours" } };
         // Abort every queued operation before the first provider round trip, so none begins while Stop awaits.
         for (const { threadId } of interruptTargets) cancelGroupTurnOperations(group.id, threadId);
-        for (const { threadId, instance } of interruptTargets) {
+        for (const { threadId, lanes } of interruptTargets) {
           revokeInternalCapabilitiesForThread(threadId);
-          await instance?.adapter.interruptTurn(threadId).catch(() => {});
+          await Promise.all(lanes.map(({ execThreadId, instance }) =>
+            instance?.adapter.interruptTurn(execThreadId).catch(() => {}),
+          ));
           closeOpenApprovals(threadId);
         }
         return { status: 200, body: { ok: true } };

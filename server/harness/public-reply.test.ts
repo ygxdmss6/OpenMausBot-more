@@ -24,4 +24,31 @@ describe("a reply as it goes out", () => {
     const thinking = { ...said, streamKind: "reasoning_text" } as RuntimeEvent;
     expect(publicReplyEvent(thinking, "b2")).toBe(thinking);
   });
+
+  it("canonicalizes concurrent room lane events and scopes item ids per speaker", () => {
+    const laneDelta = {
+      ...words("Hello "),
+      threadId: "room-lane:room-1:b2",
+      itemId: "0",
+    } as RuntimeEvent;
+    expect(publicReplyEvent(laneDelta, "b2")).toMatchObject({
+      threadId: "room-1",
+      botId: "b2",
+      itemId: "b2:0",
+      delta: "Hello ",
+    });
+    const laneDone = {
+      eventId: "e2",
+      provider: "fake",
+      threadId: "room-lane:room-1:b2",
+      createdAt: "",
+      turnId: "turn-2",
+      type: "turn.completed",
+      ok: true,
+    } as RuntimeEvent;
+    expect(publicReplyEvent(laneDone, "b2")).toMatchObject({
+      threadId: "room-1",
+      botId: "b2",
+    });
+  });
 });

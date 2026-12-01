@@ -320,3 +320,31 @@ describe("a thread nobody has on screen", () => {
     expect(liveReplies("t").at(-1)!.text).toBe("Item 99.");
   });
 });
+
+describe("concurrent room speakers streaming in parallel", () => {
+  it("keeps interleaved open items from distinct bots alive across turn starts and completions", () => {
+    const members = [
+      { id: "b1", name: "Alpha", color: "green" as const },
+      { id: "b2", name: "Beta", color: "blue" as const },
+    ];
+    note({ type: "turn.started", turnId: "t-a", botId: "b1" } as Partial<RuntimeEvent>, "room");
+    delta("Alpha starts ", "room", { turnId: "t-a", botId: "b1", itemId: "b1:m1" } as Partial<RuntimeEvent>);
+    note({ type: "turn.started", turnId: "t-b", botId: "b2" } as Partial<RuntimeEvent>, "room");
+    delta("Beta starts ", "room", { turnId: "t-b", botId: "b2", itemId: "b2:m1" } as Partial<RuntimeEvent>);
+    delta("working ", "room", { turnId: "t-a", botId: "b1", itemId: "b1:m1" } as Partial<RuntimeEvent>);
+    delta("too ", "room", { turnId: "t-b", botId: "b2", itemId: "b2:m1" } as Partial<RuntimeEvent>);
+
+    const rowsWhileBothOpen = liveReplyRows(liveReplies("room"), [], roomLiveSpeaker(members, "b1")).rows;
+    expect(rowsWhileBothOpen.map((row) => ({ botId: row.from?.botId, text: row.text }))).toEqual([
+      { botId: "b1", text: "Alpha starts working " },
+      { botId: "b2", text: "Beta starts too " },
+    ]);
+
+    // Alpha finishes silently (or cancels) — Beta's live streaming bubble must remain untouched.
+    note({ type: "turn.completed", ok: true, turnId: "t-a", botId: "b1" } as Partial<RuntimeEvent>, "room");
+    const rowsAfterAlphaEnds = liveReplyRows(liveReplies("room"), [], roomLiveSpeaker(members, "b2")).rows;
+    expect(rowsAfterAlphaEnds.map((row) => ({ botId: row.from?.botId, text: row.text }))).toEqual([
+      { botId: "b2", text: "Beta starts too " },
+    ]);
+  });
+});

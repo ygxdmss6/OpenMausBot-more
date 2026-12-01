@@ -30,6 +30,8 @@ export interface RuntimeEventBase {
   turnId?: TurnId;
   itemId?: string;
   requestId?: string;
+  /** In a group room, the member bot producing this live event (especially when multiple bots run concurrently). */
+  botId?: string;
   raw?: { source: string; payload: unknown };
   /** Text the provider's own client produced instead of the model (an API
    * error it reports as a reply). Rendered like any other item, but not a

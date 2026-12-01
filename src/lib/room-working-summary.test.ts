@@ -139,4 +139,22 @@ describe("room working summary", () => {
     expect(markup).toContain('data-geo-motion-mode="thinking"');
     expect(markup).toContain("科研审稿、科研执行 和另外 2 个正在工作…");
   });
+
+  it("collects all concurrent speakers from busyBotIds on the active thread", () => {
+    const group = makeGroup({
+      working: true,
+      busyBotId: "b1",
+      busyBotIds: ["b1", "b2", "b3"],
+      tasks: [
+        { threadId: "g1-main", title: "主话题", createdAt: 1, working: true, busyBotId: "b1", busyBotIds: ["b1", "b2", "b3"] },
+      ],
+    });
+    const workers = collectRoomWorkingBots(group, [b1, b2, b3, makeBot("b4", "实验管家")]);
+    expect(workers.map((item) => [item.bot.id, item.role])).toEqual([
+      ["b1", "speaking"],
+      ["b2", "speaking"],
+      ["b3", "speaking"],
+    ]);
+    expect(formatRoomWorkingSummary(workers, "zh")).toBe("科研审稿、科研执行 和另外 1 个正在工作…");
+  });
 });

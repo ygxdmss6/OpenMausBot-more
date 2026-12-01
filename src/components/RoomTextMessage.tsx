@@ -153,10 +153,15 @@ export const RoomTextMessage = memo(function RoomTextMessage({
   const blocks = useMemo(() => simple && !user && !viewRaw && botText.trim() ? splitReplyBlocks(botText) : null, [simple, user, viewRaw, botText]);
   const tabled = Boolean(blocks?.some((block) => block.kind === "table"));
   const botActions = !user && (
-    <MessageActions side="bot" forceOpen={viewRaw || speaking} menu={[...botMenu, ...forkAction]} contextItems={replyAndCopy(() => onReply(m), botText)}>
-      <ReplyAction onReply={() => onReply(m)} />
+    <MessageActions
+      side="bot"
+      forceOpen={viewRaw || speaking}
+      menu={simple ? [...replyAndCopy(() => onReply(m), botText), ...botMenu, ...forkAction] : [...botMenu, ...forkAction]}
+      contextItems={simple ? undefined : replyAndCopy(() => onReply(m), botText)}
+    >
+      {!simple && <ReplyAction onReply={() => onReply(m)} />}
       {canReact && m.from && <ReactAction threadId={threadId} message={m} />}
-      {botText && <CopyButton text={botText} className={messageActionClass} />}
+      {!simple && botText && <CopyButton text={botText} className={messageActionClass} />}
       {botText && viewRaw && <RawToggleAction active onToggle={() => setViewRaw(false)} className={messageActionClass} />}
       {botText && (speaking || speakReady(tts, speakerBot?.voice, localVoice)) && <SpeakButton text={botText} botId={speakerBot?.id} messageId={m.id} voiceId={speakerBot?.voice} tts={tts} localVoice={localVoice} className={cn(messageActionClass, speaking && "text-accent")} />}
     </MessageActions>
@@ -170,9 +175,17 @@ export const RoomTextMessage = memo(function RoomTextMessage({
           <RoomBubbleAvatar bot={speakerBot} name={m.from.name} color={m.from.color} />
         )}
         {user && (
-          <MessageActions side="user" menu={[...userMessageMenu({ messageId: m.id, pin }), ...forkAction]} contextItems={replyAndCopy(() => onReply(m), display)}>
-            <ReplyAction onReply={() => onReply(m)} />
-            {Boolean(display.trim()) && <CopyButton text={display} className={messageActionClass} />}
+          <MessageActions
+            side="user"
+            menu={[
+              ...(simple ? replyAndCopy(() => onReply(m), display) : []),
+              ...userMessageMenu({ messageId: m.id, pin }),
+              ...forkAction,
+            ]}
+            contextItems={simple ? undefined : replyAndCopy(() => onReply(m), display)}
+          >
+            {!simple && <ReplyAction onReply={() => onReply(m)} />}
+            {!simple && Boolean(display.trim()) && <CopyButton text={display} className={messageActionClass} />}
           </MessageActions>
         )}
         <div
@@ -184,6 +197,7 @@ export const RoomTextMessage = memo(function RoomTextMessage({
             "--room-speaker-accent": speakerBot?.mascotBodyColor ?? (m.from?.color ? `var(--identity-${m.from.color})` : undefined),
           } as CSSProperties) : undefined}
           className={cn(
+            "min-w-0",
             tabled ? "w-full" : "w-fit",
             simple ? cn(!tabled && SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT) : "max-w-[min(var(--chat-bubble-max),var(--chat-bubble-pct))] rounded-2xl text-[15px] leading-relaxed",
             !user && emerging && !streamedReply(m.id) && "turn-answer",
@@ -267,7 +281,7 @@ export const RoomTextMessage = memo(function RoomTextMessage({
           )}
         </div>
         {!tabled && botActions}
-        <span className="self-end pb-1 text-[12px] font-medium leading-4 tabular-nums whitespace-nowrap text-ink-tertiary opacity-0 transition-opacity group-hover:opacity-100">
+        <span data-msg-time="" className="shrink-0 self-end pb-1 text-[12px] font-medium leading-4 tabular-nums whitespace-nowrap text-ink-tertiary opacity-0 transition-opacity group-hover:opacity-100">
           {formatTime(m.at)}
         </span>
       </div>

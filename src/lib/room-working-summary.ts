@@ -1,4 +1,4 @@
-import { roomSpeakerIds, roomThreadQueue, roomThreadSpeakerId } from "@/lib/room-threads";
+import { roomSpeakerIds, roomThreadQueue, roomThreadSpeakerIds } from "@/lib/room-threads";
 import type { Bot, Group, Message } from "@/state/store";
 
 export type RoomWorkerRole = "speaking" | "queued" | "otherThread" | "collaborating";
@@ -21,7 +21,7 @@ export interface RoomCollaborationPair {
  * speaking in sibling threads -> busy/collaborating room members.
  */
 export function collectRoomWorkingBots(
-  group: Pick<Group, "threadId" | "working" | "busyBotId" | "tasks" | "queue">,
+  group: Pick<Group, "threadId" | "working" | "busyBotId" | "busyBotIds" | "tasks" | "queue">,
   members: readonly Bot[],
   options?: { excludeSpeaker?: boolean },
 ): RoomWorkingEntry[] {
@@ -37,9 +37,12 @@ export function collectRoomWorkingBots(
     result.push({ bot, role });
   };
 
-  const currentSpeakerId = roomThreadSpeakerId(group, group.threadId) ?? group.busyBotId ?? null;
+  const currentSpeakerIds = roomThreadSpeakerIds(group, group.threadId);
+  const currentSpeakerSet = new Set(currentSpeakerIds);
   if (!options?.excludeSpeaker) {
-    push(currentSpeakerId, "speaking");
+    for (const speakerId of currentSpeakerIds) {
+      push(speakerId, "speaking");
+    }
   }
 
   for (const entry of roomThreadQueue(group, group.threadId)) {
@@ -47,12 +50,12 @@ export function collectRoomWorkingBots(
   }
 
   for (const speakerId of roomSpeakerIds(group)) {
-    if (options?.excludeSpeaker && speakerId === currentSpeakerId) continue;
+    if (options?.excludeSpeaker && currentSpeakerSet.has(speakerId)) continue;
     push(speakerId, "otherThread");
   }
 
   for (const member of members) {
-    if (options?.excludeSpeaker && member.id === currentSpeakerId) continue;
+    if (options?.excludeSpeaker && currentSpeakerSet.has(member.id)) continue;
     if (member.busy || member.waitingForTeammates) {
       push(member.id, "collaborating");
     }

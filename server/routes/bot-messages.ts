@@ -801,8 +801,8 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
         const owner = group
           ? persistentQuestion
             ? (pending?.from ? store.bot(pending.from.botId) : undefined)
-            : (groupSpeakers.get(threadId) ? store.bot(groupSpeakers.get(threadId)!.botId) : undefined) ??
-              (pending?.from ? store.bot(pending.from.botId) : undefined)
+            : (pending?.from ? store.bot(pending.from.botId) : undefined) ??
+              (groupSpeakers.get(threadId) ? store.bot(groupSpeakers.get(threadId)!.botId) : undefined)
           : store.botByThread(threadId);
         // A surviving question belongs to its original asker, never a later speaker.
         if (group && persistentQuestion && !owner) {

@@ -1,9 +1,12 @@
+import { canonicalRoomThreadId, isRoomLaneOf } from "../room-lanes.ts";
+
 /** A room's speaker entry, kept while its turn still holds the room. */
 export interface RoomSpeaker {
   botId: string;
   name: string;
   color: string;
   since?: number;
+  generation?: string;
 }
 
 /** Long enough for setup to reach the engine, short enough that a dead turn does not strand the room. */
@@ -66,21 +69,57 @@ export interface RoomSpeakersDeps {
 
 /** A room's speaker entries: who is speaking, what holds a room thread, and the sweep that drops leftovers. */
 export function createRoomSpeakers(deps: RoomSpeakersDeps) {
+  /** All speakers currently active on a specific canonical room thread (including concurrent lanes). */
+  const activeForThread = (threadId: string): RoomSpeaker[] => {
+    const found: RoomSpeaker[] = [];
+    const seen = new Set<string>();
+    const direct = deps.speakers.get(threadId);
+    if (direct) {
+      found.push(direct);
+      seen.add(direct.botId);
+    }
+    for (const [key, speaker] of deps.speakers) {
+      if (key === threadId || !isRoomLaneOf(key, threadId) || seen.has(speaker.botId)) continue;
+      found.push(speaker);
+      seen.add(speaker.botId);
+    }
+    return found;
+  };
   /** The speaker of a room's current thread, else one of its task threads. */
   const active = (groupId: string): RoomSpeaker | undefined => {
     const group = deps.group(groupId);
     if (!group) return undefined;
-    const activeSpeaker = deps.speakers.get(group.threadId);
-    if (activeSpeaker) return activeSpeaker;
+    const current = activeForThread(group.threadId)[0];
+    if (current) return current;
     for (const task of deps.groupTasks(groupId)) {
-      const speaker = deps.speakers.get(task.threadId);
+      const speaker = activeForThread(task.threadId)[0];
       if (speaker) return speaker;
     }
     return undefined;
   };
-  /** Whether a room thread is held by a speaker or by queued work still running on it. */
+  /** All active speakers across a room (or on a single thread when `threadId` is given). */
+  const activeAll = (groupId: string, threadId?: string): RoomSpeaker[] => {
+    if (threadId !== undefined) return activeForThread(threadId);
+    const group = deps.group(groupId);
+    if (!group) return [];
+    const found: RoomSpeaker[] = [];
+    const seen = new Set<string>();
+    const threadIds = [group.threadId, ...deps.groupTasks(groupId).map((task) => task.threadId)];
+    for (const id of threadIds) {
+      for (const speaker of activeForThread(id)) {
+        if (seen.has(speaker.botId)) continue;
+        seen.add(speaker.botId);
+        found.push(speaker);
+      }
+    }
+    return found;
+  };
+  /** Whether a room thread is held by a speaker (or concurrent lane) or by queued work still running on it. */
   const working = (groupId: string, threadId: string): boolean => {
     if (deps.speakers.has(threadId)) return true;
+    for (const key of deps.speakers.keys()) {
+      if (isRoomLaneOf(key, threadId)) return true;
+    }
     const activeOps = deps.operations.get(groupId);
     if (activeOps) for (const op of activeOps) if (!op.cancelled && op.threadId === threadId) return true;
     return false;
@@ -90,16 +129,18 @@ export function createRoomSpeakers(deps: RoomSpeakersDeps) {
     engine: deps.engine,
     liveTurn: deps.liveTurn,
     settling: deps.settling,
-    operation: (threadId) => {
-      const group = deps.groupByThread(threadId);
-      return Boolean(group && [...(deps.operations.get(group.id) ?? [])].some((op) => !op.cancelled && op.threadId === threadId));
+    operation: (execThreadId) => {
+      const realThreadId = canonicalRoomThreadId(execThreadId);
+      const group = deps.groupByThread(realThreadId);
+      return Boolean(group && [...(deps.operations.get(group.id) ?? [])].some((op) => !op.cancelled && op.threadId === realThreadId));
     },
     botBusy: deps.botBusy,
     now: deps.now,
-    forget: (threadId, speaker) => {
-      const group = deps.groupByThread(threadId);
-      if (group) deps.forget(threadId, group.id, speaker, active(group.id));
+    forget: (execThreadId, speaker) => {
+      const realThreadId = canonicalRoomThreadId(execThreadId);
+      const group = deps.groupByThread(realThreadId);
+      if (group) deps.forget(realThreadId, group.id, speaker, active(group.id));
     },
   }).length;
-  return { active, working, forgetStale };
+  return { active, activeAll, activeForThread, working, forgetStale };
 }

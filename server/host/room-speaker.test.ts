@@ -113,4 +113,24 @@ describe("a room's speaker registry", () => {
     expect(speakers.has("orphan")).toBe(false);
     expect(forget).not.toHaveBeenCalled();
   });
+
+  it("tracks multiple concurrent lane speakers on the same room thread", () => {
+    const { speakers, forget, rooms } = registry();
+    const laneA = "room-lane:room-main:bot-ada";
+    const laneB = "room-lane:room-main:bot-ops";
+    const sA = speaker({ botId: "bot-ada", name: "Ada", since: 0 });
+    const sB = speaker({ botId: "bot-ops", name: "Ops", since: NOW });
+    speakers.set(laneA, sA);
+    speakers.set(laneB, sB);
+
+    expect(rooms.working("room-1", "room-main")).toBe(true);
+    expect(rooms.activeForThread("room-main").map((s) => s.botId)).toEqual(["bot-ada", "bot-ops"]);
+    expect(rooms.activeAll("room-1", "room-main").map((s) => s.botId)).toEqual(["bot-ada", "bot-ops"]);
+
+    // Dropping stale laneA keeps laneB alive and reports canonical threadId "room-main".
+    expect(rooms.forgetStale()).toBe(1);
+    expect(speakers.has(laneA)).toBe(false);
+    expect(speakers.get(laneB)).toEqual(sB);
+    expect(forget).toHaveBeenCalledExactlyOnceWith("room-main", "room-1", sA, sB);
+  });
 });

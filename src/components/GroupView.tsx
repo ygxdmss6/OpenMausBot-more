@@ -73,7 +73,7 @@ import { pendingApprovals } from "./PendingApproval";
 import { DataResultChip } from "./DataResultChip"; import { PublishedPageCard } from "./PublishedPageCard"; import { TemplateChatCard } from "./TemplateCard"; import { RoomRichRow } from "./RichMessageRow";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { dayLabel, localDay } from "@/lib/transcript-derivations";
-import { roomThreadSpeakerId, roomThreadWorking } from "@/lib/room-threads";
+import { roomThreadSpeakerId, roomThreadSpeakerIds, roomThreadWorking } from "@/lib/room-threads";
 import { collectActiveRoomCollaborations, collectRoomWorkingBots, formatRoomWorkingSummary } from "@/lib/room-working-summary";
 import { RoomQueueList } from "./RoomQueueList";
 import { RoomWorkingBar } from "./RoomWorkingBar";
@@ -375,6 +375,7 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
   );
   const speaker = members.find((b) => b.id === group.busyBotId);
   const threadWorking = roomThreadWorking(group, group.threadId);
+  const threadSpeakerIds = roomThreadSpeakerIds(group, group.threadId);
   const threadSpeakerId = roomThreadSpeakerId(group, group.threadId);
   const threadSpeaker = threadSpeakerId ? members.find((b) => b.id === threadSpeakerId) : undefined;
   const advancedMode = useAdvancedMode();
@@ -383,6 +384,8 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
   const lastGroupMessage = group.messages.at(-1);
   const toolInFlight = lastGroupMessage?.kind === "activity" && lastGroupMessage.tool?.ok === undefined;
   const live = useTurnLive(group.threadId), activity = turnNowPhrases(live.status, lastGroupMessage);
+  // In concurrent multi-bot rounds, one bot completing does not end the rest of the round.
+  const effectiveTurnEnded = live.ended && threadSpeakerIds.length <= 1;
   const awaited = members.find(
     (b) => b.id === awaitedMemberId(threadWorking, group.busyBotId, lastGroupMessage),
   );
@@ -424,8 +427,8 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
   const presenceVisible = waiting || popping !== null;
   const locale = activeLocale();
   const roomWorkers = useMemo(
-    () => collectRoomWorkingBots(group, members, { excludeSpeaker: live.ended }),
-    [group, members, live.ended],
+    () => collectRoomWorkingBots(group, members, { excludeSpeaker: effectiveTurnEnded }),
+    [group, members, effectiveTurnEnded],
   );
   const roomCollaborations = useMemo(
     () => collectActiveRoomCollaborations(group.messages, state.bots),
@@ -433,6 +436,7 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
   );
   const singleSpeakerFinishing = Boolean(
     speaker &&
+      threadSpeakerIds.length <= 1 &&
       lastGroupMessage?.role === "bot" &&
       lastGroupMessage.from?.botId === speaker.id &&
       lastGroupMessage.kind === "text",
@@ -440,7 +444,7 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
   const showDockedWorkingBar =
     roomWorkers.length >= 2 ||
     roomCollaborations.length > 0 ||
-    (!presenceVisible && (roomWorkers.length > 0 || (!live.ended && Boolean(group.working))));
+    (!presenceVisible && (roomWorkers.length > 0 || (!effectiveTurnEnded && Boolean(group.working))));
   const singleWorkingLabel =
     roomWorkers.length === 1
       ? formatRoomWorkingSummary(roomWorkers, locale, { finishing: singleSpeakerFinishing }) ?? undefined
@@ -476,7 +480,7 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
     ownerId: group.id,
     threadId: group.threadId,
     messages: group.messages,
-    pinOn: [group.busyBotId, group.working, composerDock.pad],
+    pinOn: [group.busyBotId, group.busyBotIds?.join(","), group.working, composerDock.pad],
     hasMore: group.hasMore, rests: staysInView,
   });
   const unreadDivider = useUnreadDivider({ threadId: group.threadId, messages: group.messages, following });
@@ -646,7 +650,7 @@ export function GroupView({ group, inForkPanel = false, bare = false }: { group:
           group={group}
           members={members}
           allBots={state.bots}
-          turnEnded={live.ended}
+          turnEnded={effectiveTurnEnded}
           finishing={singleSpeakerFinishing}
           onOpenBot={(botId) => dispatch({ type: "select", id: botId })}
         />

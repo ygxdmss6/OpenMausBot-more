@@ -9,8 +9,8 @@ import { serverLine } from "./server-lines.ts";
 export const ROOM_NO_REPLY_TOKEN = "[NO_REPLY]";
 
 export const ROOM_OPTIONAL_REPLY_SYSTEM_PROMPT = [
-  "Group chat autonomy: every member sees plain messages in this room and independently decides whether to reply.",
-  "Reply ONLY if the message relates to your role or expertise, asks something you can concretely help with, or you have distinct value to add beyond what teammates already said above.",
+  "Group chat autonomy: every member sees plain messages in this room in parallel and independently decides whether to reply.",
+  "Reply ONLY if the message relates to your role or expertise, asks something you can concretely help with, or you have distinct value to add (focus strictly on your own domain rather than answering for teammates who are reading in parallel).",
   `If the message is outside your role, already well-covered by a teammate above, or needs nothing from you, stay silent by outputting ONLY ${ROOM_NO_REPLY_TOKEN} (no explanation, no acknowledgement, and do not start tools).`,
 ].join(" ");
 

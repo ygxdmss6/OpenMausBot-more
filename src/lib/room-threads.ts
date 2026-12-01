@@ -2,11 +2,11 @@ import { t } from "@/lib/i18n";
 import type { Bot, Group, GroupTask } from "@/state/store";
 import type { RoomQueueEntry } from "../../shared/wire";
 
-type RoomThreads = Pick<Group, "threadId" | "working" | "busyBotId" | "tasks">;
-type RoomThread = Pick<GroupTask, "threadId" | "working" | "busyBotId">;
+type RoomThreads = Pick<Group, "threadId" | "working" | "busyBotId" | "busyBotIds" | "tasks">;
+type RoomThread = Pick<GroupTask, "threadId" | "working" | "busyBotId" | "busyBotIds">;
 
 function reportsPerThread(task: RoomThread | undefined): task is RoomThread {
-  return Boolean(task) && (typeof task!.working === "boolean" || task!.busyBotId !== undefined);
+  return Boolean(task) && (typeof task!.working === "boolean" || task!.busyBotId !== undefined || task!.busyBotIds !== undefined);
 }
 
 function taskOf(group: RoomThreads, threadId: string): RoomThread | undefined {
@@ -15,28 +15,42 @@ function taskOf(group: RoomThreads, threadId: string): RoomThread | undefined {
 
 export function roomThreadWorking(group: RoomThreads, threadId: string): boolean {
   const task = taskOf(group, threadId);
-  if (reportsPerThread(task)) return Boolean(task.working || task.busyBotId);
-  return threadId === group.threadId && Boolean(group.working || group.busyBotId);
+  if (reportsPerThread(task)) return Boolean(task.working || task.busyBotId || task.busyBotIds?.length);
+  return threadId === group.threadId && Boolean(group.working || group.busyBotId || group.busyBotIds?.length);
+}
+
+export function roomThreadSpeakerIds(group: RoomThreads, threadId: string): string[] {
+  const task = taskOf(group, threadId);
+  if (reportsPerThread(task)) {
+    const ids = [...(task.busyBotIds ?? []), task.busyBotId]
+      .filter((id): id is string => typeof id === "string" && id.length > 0);
+    return [...new Set(ids)];
+  }
+  if (threadId !== group.threadId) return [];
+  const ids = [...(group.busyBotIds ?? []), group.busyBotId]
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  return [...new Set(ids)];
 }
 
 export function roomThreadSpeakerId(group: RoomThreads, threadId: string): string | null {
-  const task = taskOf(group, threadId);
-  if (reportsPerThread(task)) return task.busyBotId ?? null;
-  return threadId === group.threadId ? group.busyBotId ?? null : null;
+  return roomThreadSpeakerIds(group, threadId)[0] ?? null;
 }
 
 /** Waiting when the thread, or the bot speaking in it, waits on the person. A server that marks no thread unread marks
  * the room, which stands for its current thread. */
 export function roomThreadAttention(group: RoomThreads & Pick<Group, "unread">, task: Pick<GroupTask, "threadId" | "unread" | "activity">,
   bots: readonly Pick<Bot, "id" | "activity">[]): { waiting: boolean; unread: boolean | undefined } {
-  const speakerId = roomThreadSpeakerId(group, task.threadId);
-  const speakerWaits = Boolean(speakerId) && bots.find((bot) => bot.id === speakerId)?.activity === "waiting-on-you";
+  const speakerIds = roomThreadSpeakerIds(group, task.threadId);
+  const speakerWaits = speakerIds.some((id) => bots.find((bot) => bot.id === id)?.activity === "waiting-on-you");
   return { waiting: speakerWaits || task.activity === "waiting-on-you", unread: task.unread ?? (task.threadId === group.threadId && group.unread) };
 }
 
 export function roomSpeakerIds(group: RoomThreads): string[] {
-  const ids = [group.busyBotId, ...(group.tasks ?? []).map((task) => task.busyBotId)]
-    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  const ids = [
+    ...(group.busyBotIds ?? []),
+    group.busyBotId,
+    ...(group.tasks ?? []).flatMap((task) => [...(task.busyBotIds ?? []), task.busyBotId]),
+  ].filter((id): id is string => typeof id === "string" && id.length > 0);
   return [...new Set(ids)];
 }
 

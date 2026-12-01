@@ -87,39 +87,61 @@ export function noteLiveReplyEvent(event: RuntimeEvent): void {
   if (event.type === "content.delta") {
     if (event.streamKind !== "assistant_text" || !event.delta || !firstSeen(event.eventId) || current.skipping) return;
     if (gapped && !boundarySinceGap.has(threadId)) return;
-    const at = event.itemId ? items.findIndex((item) => item.itemId === event.itemId) : legacyOpen(items, event.turnId);
+    const at = event.itemId ? items.findIndex((item) => item.itemId === event.itemId) : legacyOpen(items, event.turnId, event.botId);
     const growing = items[at];
     if (growing) {
       if (!growing.done) put(threadId, { ...current, items: items.map((item, index) => index === at ? { ...item, text: item.text + event.delta, ...(event.botId ? { botId: event.botId } : {}) } : item) });
       return;
     }
-    // The server opens a message only once the one before it is over: an earlier one still open never completes.
+    // The server opens a message only once that speaker's earlier message is over; keep other concurrent speakers' open items intact.
     const fresh: LiveReplyItem = { key: event.itemId ?? event.eventId, ...(event.itemId ? { itemId: event.itemId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {}), ...(event.botId ? { botId: event.botId } : {}), text: event.delta, at: Date.now(), done: false };
-    put(threadId, { ...current, items: [...kept(items, (item) => item.done), fresh] });
+    const staleOpenOfSameSpeaker = (item: LiveReplyItem) =>
+      !item.done && (!event.botId || !item.botId || item.botId === event.botId);
+    put(threadId, { ...current, items: [...kept(items, (item) => !staleOpenOfSameSpeaker(item)), fresh] });
   } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
     if (!firstSeen(event.eventId)) return;
     if (gapped) boundarySinceGap.add(threadId);
-    const at = event.itemId ? items.findIndex((item) => item.itemId === event.itemId) : legacyOpen(items, event.turnId);
+    const at = event.itemId ? items.findIndex((item) => item.itemId === event.itemId) : legacyOpen(items, event.turnId, event.botId);
     const next = at >= 0 && !items[at]!.done ? items.map((item, index) => index === at ? { ...item, text: event.text, done: true } : item) : items;
     put(threadId, { items: next, skipping: false });
   } else if (event.type === "item.started" && event.itemType === "tool") {
     if (gapped) boundarySinceGap.add(threadId);
   } else if (event.type === "turn.started") {
     if (gapped) boundarySinceGap.add(threadId);
-    // The turns before this one are over: their saved messages are in the thread's transcript by now, drawn or not.
-    put(threadId, { items: kept(items, (item) => isSaved(item) && event.turnId !== undefined && item.turnId === event.turnId), skipping: false });
+    // Keep other concurrent room speakers' streaming items; drop stale turns belonging to this speaker (or unscoped thread).
+    put(threadId, {
+      items: kept(items, (item) => {
+        if (event.botId && item.botId && item.botId !== event.botId) return true;
+        return isSaved(item) && event.turnId !== undefined && item.turnId === event.turnId;
+      }),
+      skipping: false,
+    });
   } else if (isTurnEnd(event)) {
     if (gapped) boundarySinceGap.add(threadId);
-    put(threadId, { items: kept(items, isSaved), skipping: false });
+    const scopedEnd = Boolean(event.botId);
+    put(threadId, {
+      items: kept(items, (item) => {
+        if (isSaved(item)) return true;
+        if (scopedEnd && item.botId && item.botId !== event.botId) return true;
+        if (scopedEnd && event.turnId && item.turnId && item.turnId !== event.turnId) return true;
+        return false;
+      }),
+      skipping: false,
+    });
   }
 }
 
-/** A server older than item ids sends none: its words build the last open item of the turn until one completes. */
-function legacyOpen(items: readonly LiveReplyItem[], turnId: string | undefined): number {
-  const last = items.length - 1;
-  const open = items[last];
-  return open && !open.itemId && !open.done && sameTurn(open, turnId) ? last : -1;
+/** A server older than item ids sends none: its words build the last open item of the turn (and speaker) until one completes. */
+function legacyOpen(items: readonly LiveReplyItem[], turnId: string | undefined, botId?: string): number {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const open = items[i]!;
+    if (!open.itemId && !open.done && sameTurn(open, turnId) && (!botId || !open.botId || open.botId === botId)) {
+      return i;
+    }
+    if (!botId) break;
+  }
+  return -1;
 }
 
 /** A message frame: the reply saved from the item that streamed under its `itemId` (or, from an older server, the

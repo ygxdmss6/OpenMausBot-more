@@ -1,3 +1,5 @@
+import { canonicalRoomThreadId, isRoomLaneOf } from "../room-lanes.ts";
+
 /** What the queue can see of a room and the turns holding it. */
 export interface RoomQueuedReasonDeps {
   group(groupId: string): { id: string; name: string; threadId: string } | undefined;
@@ -18,8 +20,15 @@ export interface RoomReasonSource {
 export function roomReasonFor(source: RoomReasonSource): (node: { groupId?: string; botId: string; threadId: string }) => string | undefined {
   return (node) => roomQueuedReason(node, {
     group: (id) => source.group(id),
-    roomOfThread: (id) => source.groupByThread(id),
-    speaker: (id) => source.speakers.get(id),
+    roomOfThread: (id) => source.groupByThread(canonicalRoomThreadId(id)),
+    speaker: (id) => {
+      const direct = source.speakers.get(id);
+      if (direct) return direct;
+      for (const [key, speaker] of source.speakers) {
+        if (isRoomLaneOf(key, id)) return speaker;
+      }
+      return undefined;
+    },
     speakers: () => source.speakers,
   });
 }

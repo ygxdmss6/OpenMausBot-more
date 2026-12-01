@@ -831,6 +831,8 @@ export interface GroupTask {
   working?: boolean;
   /** The member bot currently speaking or generating in this thread, if any. */
   busyBotId?: string | null;
+  /** All member bots currently working concurrently in this thread. */
+  busyBotIds?: string[];
 }
 
 /** A room as a client may see it: the record plus the computed working flag. */
@@ -867,6 +869,8 @@ export interface WireGroup {
   dm?: boolean;
   /** transient: the member currently running a turn. */
   busyBotId?: string | null;
+  /** transient: all members currently running turns concurrently in the active thread. */
+  busyBotIds?: string[];
   /** transient: when the busy member's turn started; never persisted. */
   turnStartedAt?: number;
   /** the room's shared desk; absent = each member's own default. */

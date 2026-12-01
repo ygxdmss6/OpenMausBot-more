@@ -13,6 +13,8 @@
   --grok-ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
   --grok-card-radius: 18px;
   --grok-row-radius: 12px;
+  --chat-bubble-max: 44rem;
+  --chat-bubble-pct: 86%;
 }
 
 [data-skin="daylight"] {
@@ -822,8 +824,20 @@ button.grok-collab-pill:hover:not(:disabled) {
 /* ── 10. Mobile & iOS Standalone PWA Layout, Safe-Area & Touch Polish ────── */
 @media (max-width: 767.98px) {
   :root {
-    --chat-bubble-pct: 88%;
+    --chat-bubble-max: 100%;
+    --chat-bubble-pct: 92%;
     --chat-card-pct: 94%;
+  }
+
+  /* On phones, do not let hover-only hidden timestamps or collapsed action
+     trays eat horizontal space next to message bubbles; tapping/long-pressing
+     the message row still reveals actions cleanly via [data-shown="true"]. */
+  [data-msg-time] {
+    display: none !important;
+  }
+
+  [data-message-row] [data-testid="message-actions"]:not([data-shown="true"]) {
+    display: none;
   }
 
   /* Keep html/body in normal flow (NEVER position: fixed on html/body!) so

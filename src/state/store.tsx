@@ -177,6 +177,7 @@ export interface Group extends Pick<WireGroup, "memberContext" | "queue" | "chie
   createdAt: number;
   dm?: boolean;
   busyBotId?: string | null;
+  busyBotIds?: string[];
   turnStartedAt?: number | null;
   working?: boolean;
   cwd?: string;
@@ -209,6 +210,7 @@ export interface GroupTask {
   lastThreadOrderAt?: number;
   working?: boolean;
   busyBotId?: string | null;
+  busyBotIds?: string[];
 }
 
 export interface ModelSelection {
