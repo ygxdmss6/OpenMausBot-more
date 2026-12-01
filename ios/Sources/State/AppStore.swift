@@ -92,6 +92,20 @@ final class AppStore {
         return ready.isEmpty ? instances : ready
     }
 
+    /// 统计除当前对话外其他所有未读对话数量（用于聊天页左上角返回胶囊黑圆数字角标）。
+    func otherUnreadCount(excluding target: ChatTarget) -> Int {
+        var total = 0
+        for group in groups where group.dm != true && group.unread {
+            if case .group(let currentId) = target, currentId == group.id { continue }
+            total += 1
+        }
+        for bot in bots where bot.unread {
+            if case .bot(let currentId) = target, currentId == bot.id { continue }
+            total += 1
+        }
+        return total
+    }
+
     // 配对深度链接暂存
     var pendingInvite: PairingInvite?
     var bannerError: String?

@@ -480,6 +480,40 @@ public struct OptionCardData: Codable, Sendable, Equatable {
     }
 }
 
+public struct MessageComm: Codable, Sendable, Equatable {
+    public let groupId: String?
+    public let threadId: String?
+    public let withBotId: String?
+    public let withName: String?
+    public let withColor: String?
+
+    public init(
+        groupId: String? = nil,
+        threadId: String? = nil,
+        withBotId: String? = nil,
+        withName: String? = nil,
+        withColor: String? = nil
+    ) {
+        self.groupId = groupId
+        self.threadId = threadId
+        self.withBotId = withBotId
+        self.withName = withName
+        self.withColor = withColor
+    }
+}
+
+public struct MessageThreadRef: Codable, Sendable, Equatable {
+    public let botId: String?
+    public let threadId: String?
+    public let title: String?
+
+    public init(botId: String? = nil, threadId: String? = nil, title: String? = nil) {
+        self.botId = botId
+        self.threadId = threadId
+        self.title = title
+    }
+}
+
 public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let role: String
@@ -500,6 +534,8 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
     public let queued: Bool?
     public let png: String?
     public let mime: String?
+    public let comm: MessageComm?
+    public let threadRef: MessageThreadRef?
 
     public var isUser: Bool { role == "user" }
     public var isLivePlaceholder: Bool { id.hasPrefix("live:") }
@@ -524,7 +560,9 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
         steered: Bool? = nil,
         queued: Bool? = nil,
         png: String? = nil,
-        mime: String? = nil
+        mime: String? = nil,
+        comm: MessageComm? = nil,
+        threadRef: MessageThreadRef? = nil
     ) {
         self.id = id
         self.role = role
@@ -545,6 +583,8 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
         self.queued = queued
         self.png = png
         self.mime = mime
+        self.comm = comm
+        self.threadRef = threadRef
     }
 }
 

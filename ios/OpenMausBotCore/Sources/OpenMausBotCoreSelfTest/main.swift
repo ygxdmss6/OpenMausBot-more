@@ -122,6 +122,13 @@ struct OpenMausBotCoreSelfTest {
         assertEqual(textRows.first?.kind, "text", "assistant text seamlessly replaces thinking bubble")
         assertEqual(textRows.first?.text, "结果如下", "assistant text payload")
 
+        // 10. 跨 Bot 协作 comm 与 threadRef 解码及缺省向后兼容
+        let handoffJSON = #"{"id":"m-comm","role":"bot","kind":"activity","at":1796120000000,"tool":{"name":"已发送给 视频监制","ok":true},"comm":{"groupId":"g1","withBotId":"b-video","withName":"视频监制","withColor":"orange"},"threadRef":{"botId":"b-video","threadId":"t-video","title":"配音任务"}}"#
+        let handoffMsg = try dec.decode(WireMessage.self, from: Data(handoffJSON.utf8))
+        assertEqual(handoffMsg.comm?.withBotId, "b-video", "handoff comm botId decode")
+        assertEqual(handoffMsg.comm?.withName, "视频监制", "handoff comm name decode")
+        assertEqual(handoffMsg.threadRef?.botId, "b-video", "handoff threadRef botId decode")
+
         if failed > 0 {
             fputs("OpenMausBotCoreSelfTest: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

@@ -37,11 +37,11 @@ enum GrokTheme {
     }
 
     static func cardSurface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x1A1C23) : Color(hex: 0xF2F3F5)
+        scheme == .dark ? Color(hex: 0x1C1E26) : Color(hex: 0xF2F2F4)
     }
 
     static func raisedSurface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x1A1D24) : Color(hex: 0xECEEF2)
+        scheme == .dark ? Color(hex: 0x22252F) : Color(hex: 0xECEEF2)
     }
 
     static func composerSurface(_ scheme: ColorScheme) -> Color {
@@ -49,7 +49,19 @@ enum GrokTheme {
     }
 
     static func userBubble(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x262934) : Color(hex: 0x111318)
+        scheme == .dark ? Color(hex: 0x262A36) : Color(hex: 0x111318)
+    }
+
+    static func glassTint(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(hex: 0x1A1C24).opacity(0.76) : Color.white.opacity(0.78)
+    }
+
+    static func glassBorder(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.065)
+    }
+
+    static func glassShadow(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.black.opacity(0.38) : Color.black.opacity(0.085)
     }
 
     static func userBubbleText(_ scheme: ColorScheme) -> Color {
@@ -137,5 +149,35 @@ enum Haptics {
     static func warning() {
         let gen = UINotificationFeedbackGenerator()
         gen.notificationOccurred(.warning)
+    }
+}
+
+/// 原版 Grok Bot 液态毛玻璃悬浮容器修饰器（统一顶栏圆钮、标题胶囊、悬浮搜索栏与输入胶囊质感）。
+struct GrokFloatingGlassModifier<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let shape: S
+    let shadowRadius: CGFloat
+    let shadowY: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(GrokTheme.glassTint(scheme))
+                }
+            }
+            .clipShape(shape)
+            .overlay(
+                shape
+                    .stroke(GrokTheme.glassBorder(scheme), lineWidth: 0.65)
+            )
+            .shadow(color: GrokTheme.glassShadow(scheme), radius: shadowRadius, x: 0, y: shadowY)
+    }
+}
+
+extension View {
+    func grokFloatingGlass<S: Shape>(in shape: S, shadowRadius: CGFloat = 11, shadowY: CGFloat = 4) -> some View {
+        modifier(GrokFloatingGlassModifier(shape: shape, shadowRadius: shadowRadius, shadowY: shadowY))
     }
 }

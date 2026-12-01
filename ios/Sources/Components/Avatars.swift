@@ -416,20 +416,15 @@ struct BotMascotView: View {
     }
 
     private var vectorMascot: some View {
-        let eyeW = max(1.8, size * 0.105)
-        let eyeH = max(3.6, size * 0.22)
+        let eyeW = max(1.9, size * 0.105)
+        let eyeH = max(3.8, size * 0.235)
         let eyeSpacing = max(2.2, size * 0.115)
-        let eyeColor: Color = faceIsDark ? Color(hex: 0x111318).opacity(0.92) : Color.white.opacity(0.96)
+        let eyeColor: Color = faceIsDark ? Color(hex: 0x111318).opacity(0.92) : Color.white.opacity(0.97)
 
         return ZStack {
+            // 原版 Grok Bot 极简纯色扁平饱满质感
             OrganicMascotShape(silhouette: silhouette)
-                .fill(
-                    LinearGradient(
-                        colors: [tint.opacity(0.95), tint],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(tint)
 
             // 俏皮微倾双胶囊眼神（神似原版吉祥物生命感）
             HStack(spacing: eyeSpacing) {
@@ -438,12 +433,12 @@ struct BotMascotView: View {
                     .frame(width: eyeW, height: eyeH)
                 Capsule()
                     .fill(eyeColor)
-                    .frame(width: eyeW, height: eyeH * 0.92)
+                    .frame(width: eyeW, height: eyeH * 0.90)
             }
             .rotationEffect(.degrees(-14))
             .offset(
-                x: size * 0.10,
-                y: -size * 0.07 + (working ? (pulse ? -size * 0.04 : size * 0.03) : 0)
+                x: size * 0.11,
+                y: -size * 0.08 + (working ? (pulse ? -size * 0.04 : size * 0.03) : 0)
             )
             .animation(working ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default, value: pulse)
         }
@@ -451,7 +446,7 @@ struct BotMascotView: View {
     }
 }
 
-/// 群聊头像：支持自定义上传头像，否则按 1~6 宫格紧凑集合群成员有机头像（超过 6 个的部分不显示）。
+/// 群聊头像：支持自定义上传头像，否则按 1~6 宫格通透聚拢展示群成员有机头像（超过 6 个的部分不显示）。
 struct RoomAvatarView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -473,33 +468,34 @@ struct RoomAvatarView: View {
                 }
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .stroke(working ? GrokTheme.accent.opacity(0.65) : GrokTheme.hairline(scheme), lineWidth: working ? 1.5 : 0.6)
+                )
             } else {
                 collageView
             }
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .stroke(working ? GrokTheme.accent.opacity(0.65) : Color.clear, lineWidth: working ? 1.5 : 0)
-        )
     }
 
     private var collageView: some View {
         let visible = Array(members.prefix(RoomAvatarGridPlan.maxVisibleMembers))
         let plan = RoomAvatarGridPlan.plan(memberCount: visible.count)
-        let pad = max(2, size * 0.06)
-        let gap = max(1.2, size * 0.04)
+        let pad = max(1, size * 0.03)
+        let gap = max(1.0, size * 0.035)
         let cellW = (size - pad * 2 - gap * CGFloat(max(0, plan.columns - 1))) / CGFloat(max(1, plan.columns))
         let cellH = (size - pad * 2 - gap * CGFloat(max(0, plan.rowCount - 1))) / CGFloat(max(1, plan.rowCount))
-        let tileSize = max(9, min(cellW, cellH))
+        let tileSize = max(11, min(cellW, cellH))
 
         return ZStack {
-            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
-                .fill(GrokTheme.raisedSurface(scheme).opacity(0.75))
-
             if visible.isEmpty {
-                Image(systemName: "person.3.fill")
-                    .font(.system(size: size * 0.38, weight: .semibold))
-                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                    .fill(GrokTheme.raisedSurface(scheme))
+                    .overlay(
+                        Image(systemName: "person.3.fill")
+                            .font(.system(size: size * 0.38, weight: .semibold))
+                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    )
             } else {
                 VStack(spacing: gap) {
                     ForEach(Array(plan.rows.enumerated()), id: \.offset) { _, row in

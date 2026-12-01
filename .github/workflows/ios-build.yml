@@ -146,6 +146,8 @@ jobs:
                               "NSCameraUsageDescription": "用于扫描电脑端 OpenMausBot 配对二维码，快速建立连接。",
                               "NSPhotoLibraryUsageDescription": "用于选择图片发送给对话中的助手，或上传自定义群聊头像。",
                               "NSLocalNetworkUsageDescription": "用于在局域网内高速直连您的 OpenMausBot 服务端，实现低延迟流式对话。",
+                              "NSMicrophoneUsageDescription": "用于在聊天输入框中通过语音直接向助手说话。",
+                              "NSSpeechRecognitionUsageDescription": "用于将您的语音实时转换为文字并填入聊天输入框。",
                           },
                       },
                   }

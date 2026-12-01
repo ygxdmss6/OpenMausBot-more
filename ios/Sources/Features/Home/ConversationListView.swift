@@ -149,9 +149,22 @@ struct ConversationListView: View {
                     }
                     .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
 
-                    // 顶部左右悬浮圆按钮（左上：状态与设置；右上：创建新 Bot）
-                    VStack {
+                    // 顶部左右悬浮圆按钮（液态毛玻璃 + 柔和顶部渐隐，滚动列表丝滑穿过）
+                    VStack(spacing: 0) {
                         topFloatingBar
+                            .background(
+                                LinearGradient(
+                                    colors: [
+                                        GrokTheme.appBackground(scheme).opacity(0.92),
+                                        GrokTheme.appBackground(scheme).opacity(0.55),
+                                        GrokTheme.appBackground(scheme).opacity(0),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .ignoresSafeArea(edges: .top)
+                                .allowsHitTesting(false)
+                            )
                         Spacer()
                     }
                     .allowsHitTesting(true)
@@ -266,14 +279,9 @@ struct ConversationListView: View {
                 showingSettings = true
             } label: {
                 ZStack {
-                    Circle()
-                        .fill(floatingGlassFill)
+                    Color.clear
                         .frame(width: 44, height: 44)
-                        .overlay(
-                            Circle()
-                                .stroke(GrokTheme.hairline(scheme), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 10, y: 3)
+                        .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
 
                     Circle()
                         .fill(scheme == .dark ? Color.white.opacity(0.14) : Color(hex: 0xE6E7EB))
@@ -301,13 +309,7 @@ struct ConversationListView: View {
                     .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
                     .frame(width: 44, height: 44)
-                    .background(floatingGlassFill)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(GrokTheme.hairline(scheme), lineWidth: 0.75)
-                    )
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 10, y: 3)
+                    .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -326,6 +328,7 @@ struct ConversationListView: View {
         }
         .padding(.horizontal, 18)
         .padding(.top, 6)
+        .padding(.bottom, 10)
     }
 
     // MARK: - 居中置顶主角 Bot 展示区
@@ -340,22 +343,22 @@ struct ConversationListView: View {
                     BotMascotView(
                         bot: bot,
                         localShapeId: store.localMascotShape(for: bot.id),
-                        size: 92,
+                        size: 96,
                         working: bot.isWorking
                     )
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.09), radius: 14, y: 6)
+                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 14, y: 5)
 
                     // 橙金色圆角星标置顶章
                     ZStack {
                         Circle()
                             .fill(Color(hex: 0xF59E0B))
-                            .frame(width: 28, height: 28)
+                            .frame(width: 29, height: 29)
                             .overlay(
                                 Circle()
-                                    .stroke(GrokTheme.appBackground(scheme), lineWidth: 2.5)
+                                    .stroke(GrokTheme.appBackground(scheme), lineWidth: 2.6)
                             )
                         Image(systemName: "star.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(.white)
                     }
                     .offset(x: 2, y: 2)
@@ -376,6 +379,20 @@ struct ConversationListView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PlainPressButtonStyle())
+        .contextMenu {
+            if bot.unread {
+                Button {
+                    Task { await store.markRead(for: .bot(bot.id)) }
+                } label: {
+                    Label("标为已读", systemImage: "checkmark.circle")
+                }
+            }
+            Button {
+                modelSheetBotId = bot.id
+            } label: {
+                Label("切换模型与速度", systemImage: "slider.horizontal.3")
+            }
+        }
     }
 
     // MARK: - 统一混排对话行
@@ -498,7 +515,7 @@ struct ConversationListView: View {
 
     private var bottomFloatingDock: some View {
         HStack(spacing: 12) {
-            // 左下角：关联应用按钮（三方格 + 右下角加号，1:1 复刻设计）
+            // 左下角：关联应用按钮（三方格 + 右下角加号，液态毛玻璃质感）
             Button {
                 Haptics.light()
                 showingConnectedApps = true
@@ -507,18 +524,12 @@ struct ConversationListView: View {
                     .frame(width: 22, height: 22)
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
                     .frame(width: 50, height: 50)
-                    .background(floatingGlassFill)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(GrokTheme.hairline(scheme), lineWidth: 0.75)
-                    )
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 12, y: 4)
+                    .grokFloatingGlass(in: Circle(), shadowRadius: 12, shadowY: 4)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("连接应用")
 
-            // 右侧：圆角胶囊搜索栏
+            // 右侧：圆角胶囊液态毛玻璃搜索栏
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 16, weight: .medium))
@@ -542,21 +553,11 @@ struct ConversationListView: View {
             }
             .padding(.horizontal, 16)
             .frame(height: 50)
-            .background(floatingGlassFill)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(GrokTheme.hairline(scheme), lineWidth: 0.75)
-            )
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 12, y: 4)
+            .grokFloatingGlass(in: Capsule(), shadowRadius: 12, shadowY: 4)
         }
     }
 
     // MARK: - 辅助视图与摘要计算
-
-    private var floatingGlassFill: Color {
-        scheme == .dark ? Color(hex: 0x1B1D24).opacity(0.94) : Color.white.opacity(0.95)
-    }
 
     private var connectionDotColor: Color {
         switch store.connectionState {

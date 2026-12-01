@@ -3,14 +3,16 @@ import SwiftUI
 import UIKit
 import OpenMausBotCore
 
-/// 单聊与多人群聊统一原生聊天视图：
-/// - 气泡最高利用 88% 屏宽，零隐藏按钮/时间戳挤压；
-/// - 顶栏与底部状态条实时高亮全部并发工作的 Bot；
-/// - 多个 Bot 真并发回复时同步流式输出各自独立气泡；
-/// - 原生 safeAreaInset 键盘贴合 + 交互式拖动收起键盘 + 原生全屏右滑返回。
+/// 单聊与多人群聊统一原生聊天视图（1:1 像素级对标原版 Grok Bot）：
+/// - 顶部液态毛玻璃三件套悬浮顶栏（左返回+其他会话未读黑圆角标 / 中群头像与标题胶囊 / 右 `···` 按钮），支持全屏左缘右滑返回；
+/// - 消息间居中时间分隔行（`今天 上午11:24`）、无描边 `#F2F2F4` Bot 气泡与纯黑胶囊用户气泡、群聊连发收尾左下角有机小头像；
+/// - 居中清雅跨 Bot 协作行（`发消息给 [小吉祥物] 队友`）；
+/// - 底部无底色单行轮播有机小吉祥物并发工作状态条（`A, B 和 另外 N 个 正在工作...`）；
+/// - 底部一体化大圆角液态毛玻璃悬浮胶囊输入栏（内嵌 `+` 选图与原生语音听写麦克风，有文字无缝变形发送键）。
 struct ChatConversationView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
 
     let target: ChatTarget
 
@@ -23,6 +25,7 @@ struct ChatConversationView: View {
     @State private var showingBotModel = false
     @State private var previewImagePath: String?
     @State private var rawMessageIds: Set<String> = []
+    @State private var dictation = SpeechDictationController()
     @FocusState private var composerFocused: Bool
 
     private var group: WireGroup? {
@@ -43,6 +46,10 @@ struct ChatConversationView: View {
         guard let group else { return [] }
         let map = Dictionary(uniqueKeysWithValues: store.bots.map { ($0.id, $0) })
         return group.memberIds.compactMap { map[$0] }
+    }
+
+    private var otherUnreadCount: Int {
+        store.otherUnreadCount(excluding: target)
     }
 
     private var messages: [WireMessage] {
@@ -67,6 +74,10 @@ struct ChatConversationView: View {
         return false
     }
 
+    private var hasLiveStreamingText: Bool {
+        messages.contains { $0.isLivePlaceholder && !($0.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+    }
+
     private var concurrentWorkers: [WireBot] {
         guard let group else {
             return (bot?.isWorking == true) ? [bot!] : []
@@ -87,125 +98,123 @@ struct ChatConversationView: View {
         return groupMembers.filter { $0.name.localizedCaseInsensitiveContains(query) }
     }
 
+    private var shouldShowWorkingStatusRow: Bool {
+        !concurrentWorkers.isEmpty || isWorking || store.pendingThinkingThreads.contains(threadId)
+    }
+
     var body: some View {
         GeometryReader { proxy in
-            let maxBubbleWidth = max(240, proxy.size.width * 0.88 - (group != nil ? 28 : 0))
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if store.hasMoreByThread[threadId] == true {
-                            HStack {
-                                Spacer()
-                                Button {
-                                    Task { await store.loadOlderMessages(threadId: threadId) }
-                                } label: {
-                                    if store.loadingOlderThreads.contains(threadId) {
-                                        ProgressView().controlSize(.small)
-                                    } else {
-                                        Text("加载更早消息")
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+            let maxBubbleWidth = max(236, proxy.size.width * 0.85 - (group != nil ? 28 : 0))
+            ZStack(alignment: .top) {
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            // 顶部给悬浮液态毛玻璃三件套留出舒适呼吸高度
+                            Color.clear.frame(height: 58)
+
+                            if store.hasMoreByThread[threadId] == true {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        Task { await store.loadOlderMessages(threadId: threadId) }
+                                    } label: {
+                                        if store.loadingOlderThreads.contains(threadId) {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Text("加载更早消息")
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                                        }
                                     }
+                                    .padding(.vertical, 6)
+                                    Spacer()
                                 }
-                                .padding(.vertical, 8)
-                                Spacer()
                             }
-                        }
 
-                        if messages.isEmpty {
-                            emptyPlaceholder
-                        }
+                            if messages.isEmpty {
+                                emptyPlaceholder
+                            }
 
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                            let prev = index > 0 ? messages[index - 1] : nil
-                            let showClusterName = group != nil
-                                && !message.isUser
-                                && message.kind == "text"
-                                && (prev == nil || prev?.isUser == true || prev?.from?.botId != message.from?.botId)
+                            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                                let prev = index > 0 ? messages[index - 1] : nil
+                                let next = index + 1 < messages.count ? messages[index + 1] : nil
+                                let showTimeDivider = shouldShowTimestampDivider(prev: prev, current: message)
 
-                            messageRow(message, showSpeakerName: showClusterName, maxBubbleWidth: maxBubbleWidth)
+                                let isSamePrevSpeaker = !showTimeDivider
+                                    && prev != nil
+                                    && prev?.isUser == false
+                                    && prev?.kind == "text"
+                                    && prev?.from?.botId == message.from?.botId
+
+                                let nextShowsTimeDivider = next.map { shouldShowTimestampDivider(prev: message, current: $0) } ?? false
+                                let isSameNextSpeaker = !nextShowsTimeDivider
+                                    && next != nil
+                                    && next?.isUser == false
+                                    && next?.kind == "text"
+                                    && next?.from?.botId == message.from?.botId
+
+                                let showClusterName = group != nil
+                                    && !message.isUser
+                                    && message.kind == "text"
+                                    && !isSamePrevSpeaker
+
+                                let showClusterAvatar = group != nil
+                                    && !message.isUser
+                                    && message.kind == "text"
+                                    && !isSameNextSpeaker
+
+                                if showTimeDivider {
+                                    timestampDividerRow(epochMs: message.at)
+                                }
+
+                                messageRow(
+                                    message,
+                                    showSpeakerName: showClusterName,
+                                    showSpeakerAvatar: showClusterAvatar,
+                                    maxBubbleWidth: maxBubbleWidth
+                                )
                                 .id(message.id)
-                        }
+                            }
 
-                        if store.pendingThinkingThreads.contains(threadId) && !messages.contains(where: { $0.isLivePlaceholder }) {
-                            thinkingBubbleRow(
-                                speakerName: bot?.name,
-                                text: "正在建立响应，马上回复…",
-                                maxBubbleWidth: maxBubbleWidth
-                            )
-                            .id("pending-thinking-bubble")
-                        }
+                            if store.pendingThinkingThreads.contains(threadId) && !messages.contains(where: { $0.isLivePlaceholder }) {
+                                thinkingBubbleRow(
+                                    speakerName: group != nil ? nil : bot?.name,
+                                    text: "正在建立响应…",
+                                    maxBubbleWidth: maxBubbleWidth
+                                )
+                                .id("pending-thinking-bubble")
+                            }
 
-                        Color.clear
-                            .frame(height: 8)
-                            .id("bottom-anchor")
+                            Color.clear
+                                .frame(height: 10)
+                                .id("bottom-anchor")
+                        }
+                        .padding(.horizontal, 14)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 10)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .background(GrokTheme.appBackground(scheme))
-                .onChange(of: messages.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    .scrollDismissesKeyboard(.interactively)
+                    .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
+                    .onChange(of: messages.count) { _, _ in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: store.liveRevision) { _, _ in
                         scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
-                }
-                .onChange(of: store.liveRevision) { _, _ in
-                    scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
-                }
-                .onAppear {
-                    scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 6) {
-                        if !concurrentWorkers.isEmpty || isWorking {
-                            concurrentWorkingBar
-                        }
-                        if !mentionSuggestions.isEmpty {
-                            mentionPickerStrip
-                        }
-                        composerBar
+                    .onAppear {
+                        scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
-                    .padding(.top, 6)
-                    .background(
-                        GrokTheme.appBackground(scheme)
-                            .opacity(0.96)
-                            .overlay(alignment: .top) {
-                                Divider().overlay(GrokTheme.hairline(scheme))
-                            }
-                            .ignoresSafeArea(edges: .bottom)
-                    )
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        bottomFloatingComposerArea
+                    }
                 }
+
+                // 顶部悬浮液态毛玻璃三件套（无系统 NavBar 边框，消息流从背后柔和渐隐穿过）
+                topFloatingHeaderBar
             }
         }
-        .toolbar(.visible, for: .navigationBar)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                headerCapsule
-            }
-            if group != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.light()
-                        showingRoomSettings = true
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel("群聊设置")
-                }
-            } else if bot != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.light()
-                        showingBotModel = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .accessibilityLabel("切换模型与速度")
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
+        .background(InteractivePopGestureEnabler())
         .sheet(isPresented: $showingRoomSettings) {
             if let group {
                 RoomSettingsView(groupId: group.id)
@@ -235,11 +244,79 @@ struct ChatConversationView: View {
             guard !items.isEmpty else { return }
             Task { await handlePickedPhotos(items) }
         }
+        .onDisappear {
+            if dictation.isRecording {
+                dictation.stop()
+            }
+        }
     }
 
-    // MARK: - 顶栏居中胶囊（并发思考光环）
+    // MARK: - 顶部悬浮液态毛玻璃三件套
 
-    private var headerCapsule: some View {
+    private var topFloatingHeaderBar: some View {
+        ZStack {
+            HStack(spacing: 10) {
+                backFloatingButton
+                Spacer()
+                trailingFloatingButton
+            }
+
+            centerHeaderCapsule
+                .padding(.horizontal, otherUnreadCount > 0 ? 92 : 64)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+        .background(
+            LinearGradient(
+                colors: [
+                    GrokTheme.appBackground(scheme).opacity(0.94),
+                    GrokTheme.appBackground(scheme).opacity(0.62),
+                    GrokTheme.appBackground(scheme).opacity(0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        )
+    }
+
+    private var backFloatingButton: some View {
+        Button {
+            Haptics.light()
+            dismiss()
+        } label: {
+            if otherUnreadCount > 0 {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    Text(otherUnreadCount > 99 ? "99+" : "\(otherUnreadCount)")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(scheme == .dark ? Color(hex: 0x111318) : Color.white)
+                        .padding(.horizontal, otherUnreadCount >= 10 ? 6 : 0)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .background(scheme == .dark ? Color.white : Color(hex: 0x111318))
+                        .clipShape(Capsule())
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 10)
+                .frame(height: 44)
+                .grokFloatingGlass(in: Capsule(), shadowRadius: 10, shadowY: 3)
+            } else {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17.5, weight: .semibold))
+                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    .frame(width: 44, height: 44)
+                    .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("返回")
+    }
+
+    private var centerHeaderCapsule: some View {
         Button {
             Haptics.light()
             if group != nil {
@@ -248,7 +325,7 @@ struct ChatConversationView: View {
                 showingBotModel = true
             }
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 if let group {
                     let activeSet = Set(group.activeThreadSpeakerIds)
                     if let custom = group.avatarUrl, !custom.isEmpty {
@@ -259,34 +336,32 @@ struct ChatConversationView: View {
                                 BotMascotView(
                                     bot: member,
                                     localShapeId: store.localMascotShape(for: member.id),
-                                    size: 22,
+                                    size: 24,
                                     working: activeSet.contains(member.id)
                                 )
                             }
-                            if groupMembers.count > 3 {
-                                Text("+\(groupMembers.count - 3)")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                                    .frame(width: 22, height: 22)
-                                    .background(GrokTheme.raisedSurface(scheme))
-                                    .clipShape(Circle())
-                            }
+                        }
+                        if groupMembers.count > 3 {
+                            Text("+\(groupMembers.count - 3)")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                                .padding(.leading, -2)
                         }
                     }
                     Text(group.name)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(GrokTheme.primaryInk(scheme))
                         .lineLimit(1)
                 } else if let bot {
                     BotMascotView(
                         bot: bot,
                         localShapeId: store.localMascotShape(for: bot.id),
-                        size: 24,
+                        size: 25,
                         working: bot.isWorking
                     )
                     VStack(alignment: .leading, spacing: 0.5) {
                         Text(bot.name)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(GrokTheme.primaryInk(scheme))
                             .lineLimit(1)
                         HStack(spacing: 3) {
@@ -301,12 +376,53 @@ struct ChatConversationView: View {
                     }
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 4)
-            .background(GrokTheme.raisedSurface(scheme).opacity(0.88))
-            .clipShape(Capsule())
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .grokFloatingGlass(in: Capsule(), shadowRadius: 10, shadowY: 3)
         }
         .buttonStyle(.plain)
+    }
+
+    private var trailingFloatingButton: some View {
+        Button {
+            Haptics.light()
+            if group != nil {
+                showingRoomSettings = true
+            } else if bot != nil {
+                showingBotModel = true
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17.5, weight: .semibold))
+                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                .frame(width: 44, height: 44)
+                .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(group != nil ? "群聊设置" : "切换模型与速度")
+    }
+
+    // MARK: - 居中时间分隔行
+
+    private func shouldShowTimestampDivider(prev: WireMessage?, current: WireMessage) -> Bool {
+        guard current.at > 0 else { return false }
+        guard current.kind == "text" || current.kind == "options" else { return false }
+        guard let prev else { return true }
+        let prevSec = prev.at > 10_000_000_000 ? prev.at / 1000.0 : prev.at
+        let currSec = current.at > 10_000_000_000 ? current.at / 1000.0 : current.at
+        if currSec - prevSec >= 300 { return true }
+        let prevDate = Date(timeIntervalSince1970: prevSec)
+        let currDate = Date(timeIntervalSince1970: currSec)
+        return !Calendar.current.isDate(prevDate, inSameDayAs: currDate)
+    }
+
+    private func timestampDividerRow(epochMs: Double) -> some View {
+        Text(ChatTimestampFormatter.format(epochMs: epochMs))
+            .font(.system(size: 12, weight: .regular))
+            .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
     }
 
     // MARK: - 空态提示
@@ -314,7 +430,7 @@ struct ChatConversationView: View {
     private var emptyPlaceholder: some View {
         VStack(spacing: 12) {
             if let group {
-                RoomAvatarView(group: group, members: groupMembers, size: 68)
+                RoomAvatarView(group: group, members: groupMembers, size: 72)
                 Text(group.name)
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
@@ -324,7 +440,11 @@ struct ChatConversationView: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 28)
             } else if let bot {
-                BotMascotView(bot: bot, size: 64)
+                BotMascotView(
+                    bot: bot,
+                    localShapeId: store.localMascotShape(for: bot.id),
+                    size: 70
+                )
                 Text(bot.name)
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
@@ -355,10 +475,15 @@ struct ChatConversationView: View {
         }
     }
 
-    // MARK: - 消息行渲染
+    // MARK: - 消息行渲染（无描边 Grok 极净气泡 + 纯黑胶囊用户消息）
 
     @ViewBuilder
-    private func messageRow(_ message: WireMessage, showSpeakerName: Bool, maxBubbleWidth: CGFloat) -> some View {
+    private func messageRow(
+        _ message: WireMessage,
+        showSpeakerName: Bool,
+        showSpeakerAvatar: Bool,
+        maxBubbleWidth: CGFloat
+    ) -> some View {
         if message.kind == "thinking" {
             thinkingBubbleRow(
                 speakerName: message.from?.name,
@@ -375,23 +500,47 @@ struct ChatConversationView: View {
             let showRaw = rawMessageIds.contains(message.id)
             let quoted = message.replyToId.flatMap { rid in messages.first(where: { $0.id == rid }) }
             let speakerBot = message.from.flatMap { speaker in store.bots.first(where: { $0.id == speaker.botId }) }
+            let imagePaths = parsed.images.map(\.path) + (message.attachments?.filter { $0.kind == "image" }.map(\.path) ?? [])
+            let audioList = message.attachments?.filter { $0.kind == "audio" } ?? []
+            let fileNames = parsed.files.map(\.name) + (message.attachments?.filter { $0.kind == "file" }.compactMap(\.name) ?? [])
+
+            let isShortUserPill = message.isUser
+                && quoted == nil
+                && imagePaths.isEmpty
+                && audioList.isEmpty
+                && fileNames.isEmpty
+                && !parsed.displayText.contains("\n")
+                && parsed.displayText.count <= 18
 
             VStack(alignment: message.isUser ? .trailing : .leading, spacing: 4) {
                 if showSpeakerName, let name = message.from?.name {
                     Text(name)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                        .padding(.leading, 32)
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        .padding(.leading, 30)
+                        .padding(.top, 2)
                 }
 
-                HStack(alignment: .bottom, spacing: 7) {
+                HStack(alignment: .bottom, spacing: 8) {
                     if message.isUser {
-                        Spacer(minLength: 32)
+                        Spacer(minLength: 40)
                     } else if group != nil {
-                        if let speakerBot {
-                            BotMascotView(bot: speakerBot, localShapeId: store.localMascotShape(for: speakerBot.id), size: 22)
-                        } else if let from = message.from {
-                            BotMascotView(name: from.name, colorName: from.color, size: 22)
+                        if showSpeakerAvatar {
+                            if let speakerBot {
+                                BotMascotView(
+                                    bot: speakerBot,
+                                    localShapeId: store.localMascotShape(for: speakerBot.id),
+                                    size: 20
+                                )
+                                .padding(.bottom, 2)
+                            } else if let from = message.from {
+                                BotMascotView(name: from.name, colorName: from.color, size: 20)
+                                    .padding(.bottom, 2)
+                            } else {
+                                Color.clear.frame(width: 20, height: 1)
+                            }
+                        } else {
+                            Color.clear.frame(width: 20, height: 1)
                         }
                     }
 
@@ -400,8 +549,6 @@ struct ChatConversationView: View {
                             quoteBanner(quoted, insideUserBubble: message.isUser)
                         }
 
-                        // 消息内联上传的图片 + 服务端附带图片
-                        let imagePaths = parsed.images.map(\.path) + (message.attachments?.filter { $0.kind == "image" }.map(\.path) ?? [])
                         if !imagePaths.isEmpty {
                             VStack(spacing: 6) {
                                 ForEach(imagePaths, id: \.self) { path in
@@ -422,8 +569,7 @@ struct ChatConversationView: View {
                             }
                         }
 
-                        // 语音条附件
-                        if let audioList = message.attachments?.filter({ $0.kind == "audio" }), !audioList.isEmpty {
+                        if !audioList.isEmpty {
                             ForEach(audioList) { note in
                                 Button {
                                     Task { await store.playAttachmentAudio(path: note.path, messageId: message.id) }
@@ -449,8 +595,6 @@ struct ChatConversationView: View {
                             }
                         }
 
-                        // 文件芯片
-                        let fileNames = parsed.files.map(\.name) + (message.attachments?.filter { $0.kind == "file" }.compactMap(\.name) ?? [])
                         if !fileNames.isEmpty {
                             ForEach(fileNames, id: \.self) { fileName in
                                 HStack(spacing: 6) {
@@ -467,7 +611,6 @@ struct ChatConversationView: View {
                             }
                         }
 
-                        // 正文内容（支持原生 Markdown 与查看原文切换）
                         if !parsed.displayText.isEmpty {
                             if showRaw {
                                 Text(parsed.displayText)
@@ -479,16 +622,14 @@ struct ChatConversationView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, isShortUserPill ? 16 : 15)
+                    .padding(.vertical, isShortUserPill ? 10 : 11)
                     .background(message.isUser ? GrokTheme.userBubble(scheme) : GrokTheme.cardSurface(scheme))
-                    .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 19, style: .continuous)
-                            .stroke(
-                                message.isUser ? Color.clear : GrokTheme.hairline(scheme),
-                                lineWidth: 0.6
-                            )
+                    .clipShape(
+                        RoundedRectangle(
+                            cornerRadius: isShortUserPill ? 22 : 20,
+                            style: .continuous
+                        )
                     )
                     .frame(maxWidth: maxBubbleWidth, alignment: message.isUser ? .trailing : .leading)
                     .contextMenu {
@@ -548,7 +689,7 @@ struct ChatConversationView: View {
                     }
 
                     if !message.isUser {
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 10)
                     }
                 }
 
@@ -576,7 +717,7 @@ struct ChatConversationView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.leading, (!message.isUser && group != nil) ? 30 : 4)
+                    .padding(.leading, (!message.isUser && group != nil) ? 28 : 4)
                 }
             }
         }
@@ -586,27 +727,24 @@ struct ChatConversationView: View {
         VStack(alignment: .leading, spacing: 4) {
             if group != nil, let speakerName, !speakerName.isEmpty {
                 Text(speakerName)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                    .padding(.leading, 32)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                    .padding(.leading, 30)
             }
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
                 Text(text)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 14))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .lineLimit(2)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(GrokTheme.cardSurface(scheme).opacity(0.85))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(GrokTheme.hairline(scheme), lineWidth: 0.6)
-            )
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .frame(maxWidth: maxBubbleWidth, alignment: .leading)
+            .padding(.leading, group != nil ? 28 : 0)
         }
     }
 
@@ -633,37 +771,142 @@ struct ChatConversationView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    // MARK: - 底部并发工作汇总条
+    // MARK: - 底部悬浮区（无分割线渐隐托底 + 单行轮播工作条 + 一体化大圆角胶囊输入栏）
 
-    private var concurrentWorkingBar: some View {
-        let summary: String = {
-            if concurrentWorkers.isEmpty {
-                return "团队正在工作…"
+    private var bottomFloatingComposerArea: some View {
+        VStack(spacing: 8) {
+            if shouldShowWorkingStatusRow {
+                grokWorkingStatusStrip
             }
-            if concurrentWorkers.count == 1 {
-                return "\(concurrentWorkers[0].name) 正在工作…"
-            }
-            if concurrentWorkers.count == 2 {
-                return "\(concurrentWorkers[0].name)、\(concurrentWorkers[1].name) 正在并发工作…"
-            }
-            let rest = concurrentWorkers.count - 2
-            return "\(concurrentWorkers[0].name)、\(concurrentWorkers[1].name) 和另外 \(rest) 个正在并发工作…"
-        }()
 
-        return HStack(spacing: 8) {
-            HStack(spacing: -6) {
-                ForEach(Array(concurrentWorkers.prefix(3))) { worker in
-                    BotMascotView(bot: worker, size: 20, working: true)
+            if !mentionSuggestions.isEmpty {
+                mentionPickerStrip
+            }
+
+            if dictation.isRecording {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 8, height: 8)
+                    Text("正在聆听语音，说完轻点右侧停止…")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    Spacer()
                 }
+                .padding(.horizontal, 18)
+            } else if let speechErr = dictation.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.orange)
+                    Text(speechErr)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        dictation.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 18)
             }
-            Text(summary)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(GrokTheme.secondaryInk(scheme))
+
+            composerCapsuleBar
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(
+            LinearGradient(
+                colors: [
+                    GrokTheme.appBackground(scheme).opacity(0),
+                    GrokTheme.appBackground(scheme).opacity(0.88),
+                    GrokTheme.appBackground(scheme),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+        )
+    }
+
+    /// 原版 Grok Bot 底部无底色单行轮播并发工作状态条：左侧单个 `26pt` 有机小吉祥物（多队友并发时弹性轮播），右侧深浅层次清晰状态文案。
+    @ViewBuilder
+    private var grokWorkingStatusStrip: some View {
+        let workers = concurrentWorkers
+        if workers.count > 1 {
+            TimelineView(.periodic(from: .now, by: 1.8)) { context in
+                let slot = Int(context.date.timeIntervalSince1970 / 1.8)
+                let activeBot = workers[abs(slot) % workers.count]
+                workingStatusRowContent(activeBot: activeBot, workers: workers)
+            }
+        } else {
+            workingStatusRowContent(activeBot: workers.first ?? bot ?? groupMembers.first, workers: workers)
+        }
+    }
+
+    private func workingStatusRowContent(activeBot: WireBot?, workers: [WireBot]) -> some View {
+        HStack(spacing: 10) {
+            if let activeBot {
+                BotMascotView(
+                    bot: activeBot,
+                    localShapeId: store.localMascotShape(for: activeBot.id),
+                    size: 26,
+                    working: true
+                )
+                .id(activeBot.id)
+                .transition(.scale(scale: 0.82).combined(with: .opacity))
+                .animation(.spring(duration: 0.35), value: activeBot.id)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            Text(workingStatusAttributedText(workers: workers))
+                .font(.system(size: 14.5))
                 .lineLimit(1)
+
             Spacer()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 2)
+    }
+
+    private func workingStatusAttributedText(workers: [WireBot]) -> AttributedString {
+        let nameInk = GrokTheme.primaryInk(scheme).opacity(0.84)
+        let mutedInk = GrokTheme.tertiaryInk(scheme)
+
+        func styled(_ string: String, color: Color) -> AttributedString {
+            var part = AttributedString(string)
+            part.foregroundColor = color
+            return part
+        }
+
+        if group == nil {
+            return styled(hasLiveStreamingText ? "正在完成..." : "正在思考...", color: mutedInk)
+        }
+
+        if workers.isEmpty {
+            return styled(hasLiveStreamingText ? "正在完成..." : "正在工作...", color: mutedInk)
+        }
+        if workers.count == 1 {
+            if hasLiveStreamingText {
+                return styled("正在完成...", color: mutedInk)
+            }
+            return styled(workers[0].name, color: nameInk) + styled(" 正在工作...", color: mutedInk)
+        }
+        if workers.count == 2 {
+            return styled("\(workers[0].name), \(workers[1].name)", color: nameInk)
+                + styled(" 正在工作...", color: mutedInk)
+        }
+        let rest = workers.count - 2
+        return styled("\(workers[0].name), \(workers[1].name) 和 ", color: nameInk)
+            + styled("另外 \(rest) 个 正在工作...", color: mutedInk)
     }
 
     // MARK: - @提及候选条
@@ -677,27 +920,29 @@ struct ChatConversationView: View {
                         draftText = AttachmentMarkup.replaceActiveMention(in: draftText, with: member.name)
                     } label: {
                         HStack(spacing: 6) {
-                            BotMascotView(bot: member, size: 18)
+                            BotMascotView(
+                                bot: member,
+                                localShapeId: store.localMascotShape(for: member.id),
+                                size: 18
+                            )
                             Text(member.name)
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(GrokTheme.primaryInk(scheme))
                         }
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(GrokTheme.raisedSurface(scheme))
-                        .clipShape(Capsule())
+                        .grokFloatingGlass(in: Capsule(), shadowRadius: 6, shadowY: 2)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
         }
-        .padding(.vertical, 2)
     }
 
-    // MARK: - 原生贴合键盘输入框
+    // MARK: - 一体化大圆角悬浮胶囊输入栏（+ 选图 / 通透输入框 / 麦克风·发送·停止三态圆钮）
 
-    private var composerBar: some View {
+    private var composerCapsuleBar: some View {
         VStack(spacing: 6) {
             if let replyToMessage {
                 HStack(spacing: 8) {
@@ -717,10 +962,10 @@ struct ChatConversationView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 18)
             }
 
-            if !pendingAttachments.isEmpty || uploadingImage {
+            if !pendingAttachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(pendingAttachments) { item in
@@ -743,69 +988,133 @@ struct ChatConversationView: View {
                             .background(GrokTheme.raisedSurface(scheme))
                             .clipShape(Capsule())
                         }
-                        if uploadingImage {
-                            ProgressView().controlSize(.small)
-                        }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                 }
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                }
-                .padding(.bottom, 4)
+            let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
 
+            HStack(alignment: .bottom, spacing: 10) {
+                // 内嵌左侧：34×34 圆形浅灰 `+` 选图按钮
+                PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {
+                    ZStack {
+                        Circle()
+                            .fill(GrokTheme.raisedSurface(scheme))
+                            .frame(width: 34, height: 34)
+                        if uploadingImage {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "plus")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(uploadingImage)
+                .accessibilityLabel("添加图片")
+
+                // 中间：通透无框多行输入框
                 TextField(
-                    group.map { "给 \($0.name) 发消息" } ?? bot.map { "给 \($0.name) 发消息" } ?? "输入消息…",
+                    group.map { "给 \($0.name) 发消息" } ?? bot.map { "给 \($0.name) 发消息" } ?? "输入消息",
                     text: $draftText,
                     axis: .vertical
                 )
                 .focused($composerFocused)
-                .lineLimit(1...6)
-                .font(.system(size: 15.5))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(GrokTheme.cardSurface(scheme))
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(GrokTheme.hairline(scheme), lineWidth: 0.75)
-                )
+                .lineLimit(1...5)
+                .font(.system(size: 16))
+                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                .padding(.vertical, 7)
 
-                let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
-                if isWorking && !canSend {
+                // 内嵌右侧：34×34 三态智能圆钮（录音停止 / 发送 / 停止生成 / 原生语音听写麦克风）
+                if dictation.isRecording {
                     Button {
-                        Task { await store.stopWorking(for: target) }
+                        dictation.stop()
+                        Haptics.light()
                     } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 32))
-                            .foregroundStyle(.red)
+                        ZStack {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 34, height: 34)
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Color.white)
+                                .frame(width: 11, height: 11)
+                        }
                     }
-                    .padding(.bottom, 2)
-                    .accessibilityLabel("停止生成")
-                } else {
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("停止语音输入")
+                } else if canSend {
                     Button {
                         Task { await sendCurrentDraft() }
                     } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 32))
-                            .foregroundStyle(canSend ? GrokTheme.primaryInk(scheme) : GrokTheme.tertiaryInk(scheme))
+                        ZStack {
+                            Circle()
+                                .fill(scheme == .dark ? Color.white : Color(hex: 0x111318))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 15.5, weight: .bold))
+                                .foregroundStyle(scheme == .dark ? Color(hex: 0x111318) : Color.white)
+                        }
                     }
-                    .disabled(!canSend || uploadingImage)
-                    .padding(.bottom, 2)
-                    .accessibilityLabel("发送")
+                    .disabled(uploadingImage)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("发送消息")
+                } else if isWorking {
+                    Button {
+                        Haptics.medium()
+                        Task { await store.stopWorking(for: target) }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.red.opacity(0.14))
+                                .frame(width: 34, height: 34)
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Color.red)
+                                .frame(width: 11, height: 11)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("停止生成")
+                } else {
+                    Button {
+                        composerFocused = false
+                        dictation.toggle(existingDraft: draftText) { spoken in
+                            draftText = spoken
+                        }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(GrokTheme.raisedSurface(scheme))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "mic.fill")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("语音输入")
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .frame(minHeight: 50)
+            .grokFloatingGlass(
+                in: RoundedRectangle(cornerRadius: 25, style: .continuous),
+                shadowRadius: 12,
+                shadowY: 4
+            )
+            .padding(.horizontal, 16)
         }
     }
 
+    // MARK: - 发送与附件上传
+
     private func sendCurrentDraft() async {
+        if dictation.isRecording {
+            dictation.stop()
+        }
         let textToSend = draftText
         let attachmentsToSend = pendingAttachments
         let replyId = replyToMessage?.id
@@ -854,5 +1163,45 @@ struct ChatConversationView: View {
                 )
             }
         }
+    }
+}
+
+/// 原版 Grok Bot 中文聊天时间分隔行格式器（`今天 上午11:24` / `昨天 下午3:15` / `11月28日 上午9:05`）。
+private enum ChatTimestampFormatter {
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "ah:mm"
+        return f
+    }()
+
+    private static let monthDayFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 ah:mm"
+        return f
+    }()
+
+    private static let fullYearFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月d日 ah:mm"
+        return f
+    }()
+
+    static func format(epochMs: Double) -> String {
+        let seconds = epochMs > 10_000_000_000 ? epochMs / 1000.0 : epochMs
+        let date = Date(timeIntervalSince1970: seconds)
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return "今天 \(timeFmt.string(from: date))"
+        }
+        if cal.isDateInYesterday(date) {
+            return "昨天 \(timeFmt.string(from: date))"
+        }
+        if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
+            return monthDayFmt.string(from: date)
+        }
+        return fullYearFmt.string(from: date)
     }
 }
