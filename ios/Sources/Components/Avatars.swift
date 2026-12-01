@@ -388,22 +388,22 @@ struct BotMascotView: View {
 
     var body: some View {
         ZStack {
-            if working {
+            if working && size >= 28 {
                 Circle()
-                    .stroke(tint.opacity(pulse ? 0.22 : 0.72), lineWidth: max(1.6, size * 0.06))
+                    .stroke(tint.opacity(pulse ? 0.18 : 0.56), lineWidth: max(1.5, size * 0.055))
                     .frame(width: size + 6, height: size + 6)
                     .scaleEffect(pulse ? 1.08 : 0.98)
                     .animation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true), value: pulse)
             }
 
-            if let avatarUrl, !avatarUrl.isEmpty {
-                AuthenticatedImageView(path: avatarUrl, contentMode: .fill) {
-                    vectorMascot
+            if working {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                    let angle = (context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4) * 360.0
+                    mascotVisual
+                        .rotationEffect(.degrees(angle))
                 }
-                .frame(width: size, height: size)
-                .clipShape(Circle())
             } else {
-                vectorMascot
+                mascotVisual
             }
         }
         .frame(width: size, height: size)
@@ -412,6 +412,19 @@ struct BotMascotView: View {
         }
         .onChange(of: working) { _, nowWorking in
             pulse = nowWorking
+        }
+    }
+
+    @ViewBuilder
+    private var mascotVisual: some View {
+        if let avatarUrl, !avatarUrl.isEmpty {
+            AuthenticatedImageView(path: avatarUrl, contentMode: .fill) {
+                vectorMascot
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+        } else {
+            vectorMascot
         }
     }
 

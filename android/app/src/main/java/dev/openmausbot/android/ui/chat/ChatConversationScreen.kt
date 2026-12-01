@@ -7,11 +7,6 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,7 +61,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,14 +78,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,7 +102,6 @@ import dev.openmausbot.android.ui.components.RoomAvatar
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -120,13 +110,37 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+private sealed interface ChatRenderEntry {
+    val id: String
+    val at: Double
+
+    data class Message(val message: WireMessage) : ChatRenderEntry {
+        override val id: String get() = message.id
+        override val at: Double get() = message.at
+    }
+
+    data class ActivityRun(
+        override val id: String,
+        val steps: List<WireMessage>,
+        val thinking: List<String>,
+        override val at: Double,
+    ) : ChatRenderEntry
+}
+
+private data class ChatFeedSnapshot(
+    val entries: List<ChatRenderEntry>,
+    val tailSteps: List<WireMessage>,
+    val tailThinking: List<String>,
+)
+
 /**
- * 1:1 像素级复刻原版 Grok Bot / iOS 聊天页：
+ * 1:1 像素级复刻原版 Grok Bot / iOS / 电脑版聊天页：
  * - 液态毛玻璃三件套悬浮顶栏（左返回+其他会话未读黑圆角标 / 中群头像或单聊模型副标胶囊 / 右 `···` 按钮）；
  * - 居中时间分隔行（`今天 上午11:24`）；
  * - 无描边 `#F2F2F4` Bot 气泡 + 纯黑胶囊用户短消息 + 群聊连发收尾左下角 20dp 有机小头像；
  * - 居中 `发消息给 [小吉祥物] 队友名` 协作行；
- * - 底部无底色 1.8s 弹性轮播 26dp 吉祥物并发工作状态条；
+ * - 历史命令步骤自动归拢为单行折叠胶囊（`✓ 已执行 N 步操作 ⌄`），自动过滤系统通知/自动授权噪音，点开才展开命令清单；
+ * - Bot 工作中在消息流末尾直接展示旋转打转的小 Bot 吉祥物 + 趣味中文状态词（`正在琢磨 ⌄` / `正在一点点推进 ⌄`），点击小框展开实时命令；
  * - 底部一体化悬浮大圆角胶囊输入栏（内嵌 `+` 选图 + 无框输入 + 语音麦克风/发送/停止三态圆钮）。
  */
 @Composable
@@ -168,7 +182,7 @@ fun ChatConversationScreen(
                 "text" -> {
                     val hasText = !msg.text.isNullOrBlank()
                     val hasAtt = !msg.attachments.isNullOrEmpty()
-                    hasText || hasAtt || msg.isLivePlaceholder
+                    hasText || hasAtt
                 }
                 "thinking" -> true
                 "options" -> msg.card != null
@@ -263,13 +277,81 @@ fun ChatConversationScreen(
 
     val shouldShowWorkingRow = concurrentWorkers.isNotEmpty() || isWorking || store.pendingThinkingThreads.contains(threadId)
 
+    val feed = remember(messages, store.bots, shouldShowWorkingRow) {
+        val entries = mutableListOf<ChatRenderEntry>()
+        val runSteps = mutableListOf<WireMessage>()
+        val runThinking = mutableListOf<String>()
+        var runStartAt = 0.0
+        var runAnchorId = ""
+
+        fun flushBufferedRun() {
+            val visibleSteps = runSteps.filter { m ->
+                val t = m.tool
+                t != null && !ActivityHelpers.isSystemNoise(t)
+            }
+            val nonEmptyThinking = runThinking.filter { it.isNotEmpty() }
+            if (visibleSteps.isNotEmpty() || nonEmptyThinking.isNotEmpty()) {
+                entries.add(
+                    ChatRenderEntry.ActivityRun(
+                        id = "run-$runAnchorId",
+                        steps = runSteps.toList(),
+                        thinking = nonEmptyThinking,
+                        at = runStartAt,
+                    )
+                )
+            }
+            runSteps.clear()
+            runThinking.clear()
+            runStartAt = 0.0
+            runAnchorId = ""
+        }
+
+        for (msg in messages) {
+            if (msg.kind == "activity" && msg.tool != null) {
+                if (ActivityHelpers.resolveHandoff(msg, msg.tool, store.bots) != null) {
+                    flushBufferedRun()
+                    entries.add(ChatRenderEntry.Message(msg))
+                } else {
+                    if (runAnchorId.isEmpty()) {
+                        runAnchorId = msg.id
+                        runStartAt = msg.at
+                    }
+                    runSteps.add(msg)
+                }
+            } else if (msg.kind == "thinking") {
+                val trimmed = msg.text?.trim().orEmpty()
+                if (trimmed.isNotEmpty()) {
+                    if (runAnchorId.isEmpty()) {
+                        runAnchorId = msg.id
+                        runStartAt = msg.at
+                    }
+                    runThinking.add(trimmed)
+                }
+            } else {
+                flushBufferedRun()
+                entries.add(ChatRenderEntry.Message(msg))
+            }
+        }
+
+        if (shouldShowWorkingRow) {
+            ChatFeedSnapshot(
+                entries = entries,
+                tailSteps = runSteps.toList(),
+                tailThinking = runThinking.filter { it.isNotEmpty() },
+            )
+        } else {
+            flushBufferedRun()
+            ChatFeedSnapshot(entries = entries, tailSteps = emptyList(), tailThinking = emptyList())
+        }
+    }
+
     LaunchedEffect(threadId) {
         if (threadId.isEmpty()) return@LaunchedEffect
         store.ensureThreadLoaded(threadId)
         store.markRead(target)
     }
 
-    LaunchedEffect(messages.size, store.liveRevision) {
+    LaunchedEffect(feed.entries.size, shouldShowWorkingRow, store.liveRevision) {
         val total = listState.layoutInfo.totalItemsCount
         if (total > 0) {
             listState.scrollToItem(total - 1)
@@ -343,70 +425,90 @@ fun ChatConversationScreen(
                 }
             }
 
-            if (messages.isEmpty()) {
+            if (feed.entries.isEmpty() && !shouldShowWorkingRow) {
                 item(key = "empty-chat") {
                     EmptyChatPlaceholder(group = group, bot = bot, groupMembers = groupMembers, store = store)
                 }
             }
 
-            itemsIndexed(messages, key = { _, m -> m.id }) { index, message ->
-                val prev = if (index > 0) messages[index - 1] else null
-                val next = if (index + 1 < messages.size) messages[index + 1] else null
-                val showTimeDivider = shouldShowTimestampDivider(prev, message)
-
-                val isSamePrevSpeaker = !showTimeDivider &&
-                    prev != null && !prev.isUser && prev.kind == "text" &&
-                    prev.from?.botId == message.from?.botId
-
-                val nextShowsTime = next != null && shouldShowTimestampDivider(message, next)
-                val isSameNextSpeaker = !nextShowsTime &&
-                    next != null && !next.isUser && next.kind == "text" &&
-                    next.from?.botId == message.from?.botId
-
-                val showSpeakerName = group != null && !message.isUser && message.kind == "text" && !isSamePrevSpeaker
-                val showSpeakerAvatar = group != null && !message.isUser && message.kind == "text" && !isSameNextSpeaker
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (showTimeDivider) {
-                        Text(
-                            text = formatChatTimestampDivider(message.at),
-                            fontSize = 12.sp,
-                            color = c.tertiaryInk,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp, bottom = 6.dp),
+            itemsIndexed(feed.entries, key = { _, e -> e.id }) { index, entry ->
+                when (entry) {
+                    is ChatRenderEntry.ActivityRun -> {
+                        CollapsedActivityRunCard(
+                            steps = entry.steps,
+                            thinkingNotes = entry.thinking,
+                            leadingPadding = if (group != null) 28.dp else 2.dp,
                         )
                     }
 
-                    ChatMessageRow(
-                        store = store,
-                        threadId = threadId,
-                        message = message,
-                        allMessages = messages,
-                        group = group,
-                        bot = bot,
-                        botMap = botMap,
-                        showSpeakerName = showSpeakerName,
-                        showSpeakerAvatar = showSpeakerAvatar,
-                        showRaw = rawMessageIds.contains(message.id),
-                        maxBubbleWidth = maxBubbleWidth,
-                        onReply = { replyToMessage = it },
-                        onPreviewImage = { previewImagePath = it },
-                        onToggleRaw = { id ->
-                            rawMessageIds = if (rawMessageIds.contains(id)) rawMessageIds - id else rawMessageIds + id
-                        },
-                    )
+                    is ChatRenderEntry.Message -> {
+                        val message = entry.message
+                        val prevEntry = if (index > 0) feed.entries[index - 1] else null
+                        val nextEntry = if (index + 1 < feed.entries.size) feed.entries[index + 1] else null
+                        val prevMsg = (prevEntry as? ChatRenderEntry.Message)?.message
+                        val nextMsg = (nextEntry as? ChatRenderEntry.Message)?.message
+                        val showTimeDivider = shouldShowTimestampDivider(prevEntry?.at, message)
+
+                        val isSamePrevSpeaker = !showTimeDivider &&
+                            prevMsg != null && !prevMsg.isUser && prevMsg.kind == "text" &&
+                            prevMsg.from?.botId == message.from?.botId
+
+                        val nextShowsTime = nextMsg != null && shouldShowTimestampDivider(message.at, nextMsg)
+                        val isSameNextSpeaker = !nextShowsTime &&
+                            nextMsg != null && !nextMsg.isUser && nextMsg.kind == "text" &&
+                            nextMsg.from?.botId == message.from?.botId
+
+                        val showSpeakerName = group != null && !message.isUser && message.kind == "text" && !isSamePrevSpeaker
+                        val showSpeakerAvatar = group != null && !message.isUser && message.kind == "text" && !isSameNextSpeaker
+
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (showTimeDivider) {
+                                Text(
+                                    text = formatChatTimestampDivider(message.at),
+                                    fontSize = 12.sp,
+                                    color = c.tertiaryInk,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp, bottom = 6.dp),
+                                )
+                            }
+
+                            ChatMessageRow(
+                                store = store,
+                                threadId = threadId,
+                                message = message,
+                                allMessages = messages,
+                                group = group,
+                                bot = bot,
+                                botMap = botMap,
+                                showSpeakerName = showSpeakerName,
+                                showSpeakerAvatar = showSpeakerAvatar,
+                                showRaw = rawMessageIds.contains(message.id),
+                                maxBubbleWidth = maxBubbleWidth,
+                                onReply = { replyToMessage = it },
+                                onPreviewImage = { previewImagePath = it },
+                                onToggleRaw = { id ->
+                                    rawMessageIds = if (rawMessageIds.contains(id)) rawMessageIds - id else rawMessageIds + id
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
-            if (store.pendingThinkingThreads.contains(threadId) && messages.none { it.isLivePlaceholder }) {
-                item(key = "pending-thinking") {
-                    ThinkingBubble(
-                        speakerName = if (group != null) null else bot?.name,
-                        text = "正在建立响应…",
-                        isGroup = group != null,
-                        maxBubbleWidth = maxBubbleWidth,
+            if (shouldShowWorkingRow) {
+                item(key = "live-working-box") {
+                    LiveWorkingActivityBox(
+                        store = store,
+                        group = group,
+                        bot = bot,
+                        groupMembers = groupMembers,
+                        workers = concurrentWorkers,
+                        liveSteps = feed.tailSteps,
+                        liveThinking = feed.tailThinking,
+                        hasLiveStreamingText = hasLiveStreamingText,
+                        leadingPadding = if (group != null) 28.dp else 2.dp,
                     )
                 }
             }
@@ -415,7 +517,7 @@ fun ChatConversationScreen(
                 Spacer(
                     modifier = Modifier
                         .navigationBarsPadding()
-                        .height(if (shouldShowWorkingRow) 124.dp else 94.dp),
+                        .height(96.dp),
                 )
             }
         }
@@ -441,7 +543,7 @@ fun ChatConversationScreen(
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
-        // 底部无分割线渐隐托底 + 单行轮播工作条 + 一体化悬浮胶囊输入栏
+        // 底部无分割线渐隐托底 + 一体化悬浮胶囊输入栏
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -460,17 +562,6 @@ fun ChatConversationScreen(
                 .padding(top = 8.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (shouldShowWorkingRow) {
-                GrokWorkingStatusStrip(
-                    store = store,
-                    group = group,
-                    bot = bot,
-                    groupMembers = groupMembers,
-                    workers = concurrentWorkers,
-                    hasLiveStreamingText = hasLiveStreamingText,
-                )
-            }
-
             if (mentionSuggestions.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -987,101 +1078,6 @@ private fun TopFloatingChatHeader(
     }
 }
 
-@Composable
-private fun GrokWorkingStatusStrip(
-    store: AppStore,
-    group: WireGroup?,
-    bot: WireBot?,
-    groupMembers: List<WireBot>,
-    workers: List<WireBot>,
-    hasLiveStreamingText: Boolean,
-) {
-    val c = LocalGrokColors.current
-    var tick by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(workers.size) {
-        if (workers.size > 1) {
-            while (true) {
-                delay(1800L)
-                tick++
-            }
-        }
-    }
-
-    val activeBot = if (workers.isNotEmpty()) {
-        workers[tick % workers.size]
-    } else {
-        bot ?: groupMembers.firstOrNull()
-    }
-
-    val nameInk = c.primaryInk.copy(alpha = 0.84f)
-    val mutedInk = c.tertiaryInk
-    val statusText = remember(group, workers, hasLiveStreamingText, nameInk, mutedInk) {
-        buildAnnotatedString {
-            if (group == null) {
-                withStyle(SpanStyle(color = mutedInk)) {
-                    append(if (hasLiveStreamingText) "正在完成..." else "正在思考...")
-                }
-            } else {
-                when (workers.size) {
-                    0 -> withStyle(SpanStyle(color = mutedInk)) {
-                        append(if (hasLiveStreamingText) "正在完成..." else "正在工作...")
-                    }
-                    1 -> {
-                        if (hasLiveStreamingText) {
-                            withStyle(SpanStyle(color = mutedInk)) { append("正在完成...") }
-                        } else {
-                            withStyle(SpanStyle(color = nameInk)) { append(workers[0].name) }
-                            withStyle(SpanStyle(color = mutedInk)) { append(" 正在工作...") }
-                        }
-                    }
-                    2 -> {
-                        withStyle(SpanStyle(color = nameInk)) { append("${workers[0].name}, ${workers[1].name}") }
-                        withStyle(SpanStyle(color = mutedInk)) { append(" 正在工作...") }
-                    }
-                    else -> {
-                        val rest = workers.size - 2
-                        withStyle(SpanStyle(color = nameInk)) { append("${workers[0].name}, ${workers[1].name} 和 ") }
-                        withStyle(SpanStyle(color = mutedInk)) { append("另外 $rest 个 正在工作...") }
-                    }
-                }
-            }
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (activeBot != null) {
-            AnimatedContent(
-                targetState = activeBot,
-                transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.82f)) togetherWith fadeOut() },
-                label = "rotatingWorkerMascot",
-            ) { current ->
-                BotMascotAvatar(
-                    bot = current,
-                    store = store,
-                    size = 26.dp,
-                    working = true,
-                )
-            }
-        } else {
-            CircularProgressIndicator(strokeWidth = 2.dp, color = c.secondaryInk, modifier = Modifier.size(18.dp))
-        }
-
-        Text(
-            text = statusText,
-            fontSize = 14.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageRow(
@@ -1105,15 +1101,6 @@ private fun ChatMessageRow(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    if (message.kind == "thinking") {
-        ThinkingBubble(
-            speakerName = message.from?.name,
-            text = message.text ?: "正在思考…",
-            isGroup = group != null,
-            maxBubbleWidth = maxBubbleWidth,
-        )
-        return
-    }
     if (message.kind == "options" && message.card != null) {
         ApprovalCard(
             store = store,
@@ -1123,8 +1110,12 @@ private fun ChatMessageRow(
         )
         return
     }
-    if (message.kind == "activity" && message.tool != null) {
-        ToolActivityRow(store = store, message = message, tool = message.tool)
+    val activityTool = message.tool
+    if (message.kind == "activity" && activityTool != null) {
+        val handoff = ActivityHelpers.resolveHandoff(message, activityTool, store.bots)
+        if (handoff != null) {
+            HandoffActivityRow(store = store, tool = activityTool, handoff = handoff)
+        }
         return
     }
 
@@ -1410,45 +1401,6 @@ private fun ChatMessageRow(
 }
 
 @Composable
-private fun ThinkingBubble(
-    speakerName: String?,
-    text: String,
-    isGroup: Boolean,
-    maxBubbleWidth: Dp,
-) {
-    val c = LocalGrokColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (isGroup && !speakerName.isNullOrEmpty()) {
-            Text(
-                text = speakerName,
-                fontSize = 12.5.sp,
-                color = c.tertiaryInk,
-                modifier = Modifier.padding(start = 30.dp),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .padding(start = if (isGroup) 28.dp else 0.dp)
-                .widthIn(max = maxBubbleWidth)
-                .clip(RoundedCornerShape(18.dp))
-                .background(c.cardSurface.copy(alpha = 0.85f))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CircularProgressIndicator(strokeWidth = 2.dp, color = c.secondaryInk, modifier = Modifier.size(14.dp))
-            Text(
-                text = text,
-                fontSize = 14.sp,
-                color = c.secondaryInk,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
 private fun QuoteBanner(
     quoted: WireMessage,
     insideUserBubble: Boolean,
@@ -1529,11 +1481,11 @@ private fun EmptyChatPlaceholder(
     }
 }
 
-private fun shouldShowTimestampDivider(prev: WireMessage?, current: WireMessage): Boolean {
+private fun shouldShowTimestampDivider(prevAt: Double?, current: WireMessage): Boolean {
     if (current.at <= 0.0) return false
     if (current.kind != "text" && current.kind != "options") return false
-    if (prev == null) return true
-    val prevSec = if (prev.at > 10_000_000_000.0) prev.at / 1000.0 else prev.at
+    if (prevAt == null || prevAt <= 0.0) return true
+    val prevSec = if (prevAt > 10_000_000_000.0) prevAt / 1000.0 else prevAt
     val currSec = if (current.at > 10_000_000_000.0) current.at / 1000.0 else current.at
     if (currSec - prevSec >= 300.0) return true
     val c1 = Calendar.getInstance().apply { timeInMillis = (prevSec * 1000).toLong() }

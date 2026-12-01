@@ -185,35 +185,28 @@ struct ApprovalCardView: View {
     }
 }
 
-/// 折叠式工具调用步骤条：跨 Bot 联络活动 1:1 渲染为原版 Grok Bot 居中清雅行（`发消息给 [小头像] 队友名`），常规工具保持极简胶囊，点击均可展开详情。
-struct ToolActivityRowView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    let message: WireMessage
-    let tool: WireTool
+// MARK: - 跨 Bot 协作解析与系统噪音活动过滤器（对齐桌面端 activity-runs.ts）
 
-    @State private var expanded = false
+struct HandoffTarget {
+    let verb: String
+    let bot: WireBot?
+    let name: String
+    let colorName: String?
+}
 
-    private struct HandoffTarget {
-        let verb: String
-        let bot: WireBot?
-        let name: String
-        let colorName: String?
-    }
-
+enum ActivityHelpers {
     private static let zhPrefixes = [
         "发消息给", "已发送给", "发送给", "已转交给", "转交给",
         "已交给", "交给", "已通知", "通知", "已告知", "告知",
         "已联系", "联系", "询问", "问了",
     ]
 
-    private var handoffTarget: HandoffTarget? {
+    static func resolveHandoff(message: WireMessage, tool: WireTool, bots: [WireBot]) -> HandoffTarget? {
         guard tool.ok != false else { return nil }
 
-        // 1. 优先读取服务端结构化 comm 字段
         if let comm = message.comm {
-            let matchedBot = comm.withBotId.flatMap { id in store.bots.first(where: { $0.id == id }) }
-                ?? comm.withName.flatMap { name in store.bots.first(where: { $0.name == name }) }
+            let matchedBot = comm.withBotId.flatMap { id in bots.first(where: { $0.id == id }) }
+                ?? comm.withName.flatMap { name in bots.first(where: { $0.name == name }) }
             let resolvedName = matchedBot?.name ?? comm.withName ?? ""
             if !resolvedName.isEmpty {
                 let verb = extractZhVerb(from: tool.name) ?? extractZhVerb(from: tool.displayTitle) ?? "发消息给"
@@ -221,23 +214,21 @@ struct ToolActivityRowView: View {
             }
         }
 
-        // 2. 其次读取 threadRef 引用的队友
         if let refBotId = message.threadRef?.botId,
-           let matchedBot = store.bots.first(where: { $0.id == refBotId }) {
+           let matchedBot = bots.first(where: { $0.id == refBotId }) {
             let verb = extractZhVerb(from: tool.name) ?? extractZhVerb(from: tool.displayTitle) ?? "发消息给"
             return HandoffTarget(verb: verb, bot: matchedBot, name: matchedBot.name, colorName: nil)
         }
 
-        // 3. 解析中文协作前缀（如「发消息给 视频监制」或「已发送给 科研执行」）
         for candidate in [tool.name, tool.displayTitle] {
             let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            for prefix in Self.zhPrefixes where trimmed.hasPrefix(prefix) {
+            for prefix in zhPrefixes where trimmed.hasPrefix(prefix) {
                 let rawTarget = trimmed.dropFirst(prefix.count)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
                 guard !rawTarget.isEmpty else { continue }
-                let matchedBot = store.bots.first(where: { $0.name == rawTarget })
-                    ?? store.bots.first(where: { rawTarget.contains($0.name) || $0.name.contains(rawTarget) })
+                let matchedBot = bots.first(where: { $0.name == rawTarget })
+                    ?? bots.first(where: { rawTarget.contains($0.name) || $0.name.contains(rawTarget) })
                 let normalizedVerb = (prefix == "已发送给" || prefix == "发送给") ? "发消息给" : prefix
                 return HandoffTarget(
                     verb: normalizedVerb,
@@ -248,148 +239,437 @@ struct ToolActivityRowView: View {
             }
         }
 
-        // 4. 解析英文 Messaged @Name / coordinate_bots / ask_bot
-        let lowerTitle = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        for enPrefix in ["Messaged ", "Asked ", "Contacted ", "Notified "] where lowerTitle.hasPrefix(enPrefix) {
-            let rawTarget = lowerTitle.dropFirst(enPrefix.count)
+        let title = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        for enPrefix in ["Messaged ", "Asked ", "Contacted ", "Notified "] where title.hasPrefix(enPrefix) {
+            let rawTarget = title.dropFirst(enPrefix.count)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
             guard !rawTarget.isEmpty else { continue }
-            let matchedBot = store.bots.first(where: { $0.name.caseInsensitiveCompare(rawTarget) == .orderedSame })
+            let matchedBot = bots.first(where: { $0.name.caseInsensitiveCompare(rawTarget) == .orderedSame })
             return HandoffTarget(verb: "发消息给", bot: matchedBot, name: matchedBot?.name ?? rawTarget, colorName: nil)
         }
 
         let lowerName = tool.name.lowercased()
         if lowerName.contains("coordinate_bots") || lowerName.contains("ask_bot") || lowerName.contains("message_bot") || lowerName.contains("talk_to") {
             let haystack = [tool.input, tool.summary, tool.displayTitle].compactMap { $0 }.joined(separator: " ")
-            if let matchedBot = store.bots.first(where: {
+            if let matchedBot = bots.first(where: {
                 $0.id != message.from?.botId && (haystack.contains($0.name) || haystack.contains($0.id))
             }) {
                 return HandoffTarget(verb: "发消息给", bot: matchedBot, name: matchedBot.name, colorName: nil)
             }
         }
-
         return nil
     }
 
-    private func extractZhVerb(from text: String) -> String? {
+    /// 过滤系统审计/慢启动通知/自动审批回执噪音（对齐桌面端：不在聊天流与命令小框里刷屏）。
+    static func isSystemNoise(_ tool: WireTool) -> Bool {
+        let lower = tool.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let titleLower = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let noisePrefixes = [
+            "notice:", "recovery:", "approved ", "auto-approved", "permission:", "allowlist:",
+        ]
+        for p in noisePrefixes {
+            if lower.hasPrefix(p) || titleLower.hasPrefix(p) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 清理步骤标题使其像桌面端 NowCard 一样清爽可读（如 `running Run mcp_...` → `Running mcp_...`）。
+    static func cleanStepLabel(_ tool: WireTool) -> String {
+        let raw = tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.lowercased().hasPrefix("running ") {
+            return "Running \(raw.dropFirst(8))"
+        }
+        return raw
+    }
+
+    /// 1:1 复刻桌面端 `zh.json` 趣味中文工作状态词，按当前执行阶段智能挑选并轮换。
+    static func friendlyWorkingPhrases(steps: [WireMessage], hasLiveText: Bool) -> [String] {
+        if hasLiveText {
+            return ["正在撰写回复", "正在整理内容", "马上就好"]
+        }
+        let latest = steps.last?.tool?.displayTitle.lowercased() ?? steps.last?.tool?.name.lowercased() ?? ""
+        if latest.contains("computer") || latest.contains("window") || latest.contains("screen") || latest.contains("click") || latest.contains("browser") {
+            return ["正在一点点推进", "正在操作屏幕", "正在到处点击", "正在琢磨"]
+        }
+        if latest.contains("bash") || latest.contains("shell") || latest.contains("exec") || latest.contains("cmd") || latest.contains("terminal") {
+            return ["正在运行几条命令", "正在一点点推进", "正在处理", "正在琢磨"]
+        }
+        if latest.contains("search") || latest.contains("read") || latest.contains("grep") || latest.contains("find") || latest.contains("fetch") {
+            return ["正在四处查找", "正在拼凑线索", "正在琢磨", "正在一点点推进"]
+        }
+        if latest.contains("edit") || latest.contains("write") || latest.contains("patch") {
+            return ["正在编写代码", "正在一点点推进", "正在处理", "正在琢磨"]
+        }
+        return ["正在琢磨", "正在仔细思考", "正在一点点推进", "正在处理", "正在拼凑线索"]
+    }
+
+    private static func extractZhVerb(from text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in Self.zhPrefixes where trimmed.hasPrefix(prefix) {
+        for prefix in zhPrefixes where trimmed.hasPrefix(prefix) {
             return (prefix == "已发送给" || prefix == "发送给") ? "发消息给" : prefix
         }
         return nil
     }
+}
+
+/// 跨 Bot 协作居中清雅一行：`发消息给 [18pt 有机吉祥物] 目标 Bot 名`（点击可展开协作明细）。
+struct HandoffActivityRowView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    let message: WireMessage
+    let tool: WireTool
+    let handoff: HandoffTarget
+
+    @State private var expanded = false
 
     var body: some View {
         let hasDetails = (tool.summary?.isEmpty == false) || (tool.input?.isEmpty == false) || (tool.output?.isEmpty == false)
-
-        VStack(alignment: handoffTarget != nil ? .center : .leading, spacing: 6) {
-            if let handoff = handoffTarget {
-                // 原版 Grok Bot 居中清雅协作行：发消息给 [小有机吉祥物] 目标 Bot 名
-                Button {
-                    guard hasDetails else { return }
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        expanded.toggle()
+        VStack(alignment: .center, spacing: 6) {
+            Button {
+                guard hasDetails else { return }
+                withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(handoff.verb)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                    if let targetBot = handoff.bot {
+                        BotMascotView(
+                            bot: targetBot,
+                            localShapeId: store.localMascotShape(for: targetBot.id),
+                            size: 18,
+                            working: tool.ok == nil
+                        )
+                    } else {
+                        BotMascotView(
+                            name: handoff.name,
+                            colorName: handoff.colorName,
+                            size: 18,
+                            working: tool.ok == nil
+                        )
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(handoff.verb)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                        if let targetBot = handoff.bot {
-                            BotMascotView(
-                                bot: targetBot,
-                                localShapeId: store.localMascotShape(for: targetBot.id),
-                                size: 18,
-                                working: tool.ok == nil
-                            )
-                        } else {
-                            BotMascotView(
-                                name: handoff.name,
-                                colorName: handoff.colorName,
-                                size: 18,
-                                working: tool.ok == nil
-                            )
-                        }
-                        Text(handoff.name)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                            .lineLimit(1)
-                    }
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .contentShape(Rectangle())
+                    Text(handoff.name)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-            } else {
+                .padding(.vertical, 5)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded && hasDetails {
+                ActivityStepDetailBox(tool: tool)
+            }
+        }
+    }
+}
+
+/// 历史已完成命令步骤的折叠小框：默认只占清爽一行（如 `✓ 执行了 4 步操作 ⌄`），点开才展示命令列表。
+struct CollapsedActivityRunView: View {
+    @Environment(\.colorScheme) private var scheme
+    let steps: [WireMessage]
+    let thinkingNotes: [String]
+    let leadingPadding: CGFloat
+
+    @State private var expanded = false
+    @State private var expandedStepId: String?
+
+    var body: some View {
+        let visibleSteps = steps.filter { msg in
+            guard let tool = msg.tool else { return false }
+            return !ActivityHelpers.isSystemNoise(tool)
+        }
+        let hasFailure = visibleSteps.contains { $0.tool?.ok == false }
+        let title: String = {
+            if !visibleSteps.isEmpty {
+                return visibleSteps.count == 1 ? "已执行 1 步操作" : "已执行 \(visibleSteps.count) 步操作"
+            }
+            return "查看思考过程"
+        }()
+
+        if visibleSteps.isEmpty && thinkingNotes.isEmpty {
+            EmptyView()
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    guard hasDetails else { return }
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        expanded.toggle()
-                    }
+                    Haptics.light()
+                    withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 6) {
-                        if tool.ok == nil {
-                            ProgressView()
-                                .scaleEffect(0.68)
-                                .frame(width: 13, height: 13)
-                        } else if tool.ok == true {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.green.opacity(0.85))
-                        } else {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.orange)
-                        }
-                        if let name = message.from?.name {
-                            Text(name)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                        }
-                        Text(tool.displayTitle)
-                            .font(.system(size: 12.5))
+                        Image(systemName: hasFailure ? "exclamationmark.circle" : "checkmark")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(hasFailure ? Color.orange : GrokTheme.tertiaryInk(scheme))
+                        Text(title)
+                            .font(.system(size: 13, weight: .regular))
                             .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                            .lineLimit(1)
-                        if hasDetails {
-                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                        }
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5)
-                    .background(GrokTheme.cardSurface(scheme).opacity(0.75))
+                    .background(expanded ? GrokTheme.cardSurface(scheme) : GrokTheme.cardSurface(scheme).opacity(0.65))
                     .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                if expanded {
+                    ActivityStepsCard(
+                        steps: visibleSteps,
+                        thinkingNotes: thinkingNotes,
+                        expandedStepId: $expandedStepId
+                    )
+                }
+            }
+            .padding(.leading, leadingPadding)
+        }
+    }
+}
+
+/// 1:1 复刻电脑版工作中状态小框：旋转打转的小 Bot 吉祥物 + 趣味中文状态词（`正在琢磨 ⌄` / `正在一点点推进 ⌄`），点击小框展开实时命令清单与思考过程。
+struct LiveWorkingActivityView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+
+    let group: WireGroup?
+    let bot: WireBot?
+    let groupMembers: [WireBot]
+    let workers: [WireBot]
+    let liveSteps: [WireMessage]
+    let liveThinking: [String]
+    let hasLiveStreamingText: Bool
+    let leadingPadding: CGFloat
+
+    @State private var expanded = false
+    @State private var expandedStepId: String?
+
+    var body: some View {
+        let visibleSteps = liveSteps.filter { msg in
+            guard let tool = msg.tool else { return false }
+            return !ActivityHelpers.isSystemNoise(tool)
+        }
+        let canExpand = !visibleSteps.isEmpty || !liveThinking.isEmpty
+
+        TimelineView(.periodic(from: .now, by: 2.2)) { context in
+            let tick = Int(context.date.timeIntervalSince1970 / 2.2)
+            let phrases = ActivityHelpers.friendlyWorkingPhrases(steps: visibleSteps, hasLiveText: hasLiveStreamingText)
+            let currentPhrase = phrases[abs(tick / 2) % phrases.count]
+            let activeBot: WireBot? = {
+                if !workers.isEmpty {
+                    return workers[abs(tick) % workers.count]
+                }
+                return bot ?? groupMembers.first
+            }()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    guard canExpand else { return }
+                    Haptics.light()
+                    withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if let activeBot {
+                            BotMascotView(
+                                bot: activeBot,
+                                localShapeId: store.localMascotShape(for: activeBot.id),
+                                size: 22,
+                                working: true
+                            )
+                            .id(activeBot.id)
+                            .transition(.scale(scale: 0.82).combined(with: .opacity))
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+
+                        Text(statusAttributedText(phrase: currentPhrase))
+                            .font(.system(size: 14, weight: .regular))
+                            .lineLimit(1)
+
+                        if canExpand {
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        }
+                    }
+                    .padding(.horizontal, expanded ? 12 : 6)
+                    .padding(.vertical, 6)
+                    .background(expanded ? GrokTheme.cardSurface(scheme) : Color.clear)
+                    .clipShape(Capsule())
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if expanded && canExpand {
+                    ActivityStepsCard(
+                        steps: visibleSteps,
+                        thinkingNotes: liveThinking,
+                        expandedStepId: $expandedStepId
+                    )
+                }
+            }
+            .padding(.leading, leadingPadding)
+        }
+    }
+
+    private func statusAttributedText(phrase: String) -> AttributedString {
+        let nameInk = GrokTheme.primaryInk(scheme).opacity(0.84)
+        let mutedInk = GrokTheme.tertiaryInk(scheme)
+
+        func styled(_ s: String, _ color: Color) -> AttributedString {
+            var part = AttributedString(s)
+            part.foregroundColor = color
+            return part
+        }
+
+        if group == nil || workers.count <= 1 {
+            if group != nil, let single = workers.first {
+                return styled(single.name, nameInk) + styled(" · \(phrase)", mutedInk)
+            }
+            return styled(phrase, mutedInk)
+        }
+        if workers.count == 2 {
+            return styled("\(workers[0].name), \(workers[1].name)", nameInk)
+                + styled(" · \(phrase)", mutedInk)
+        }
+        let rest = workers.count - 2
+        return styled("\(workers[0].name), \(workers[1].name) 和 ", nameInk)
+            + styled("另外 \(rest) 个 · \(phrase)", mutedInk)
+    }
+}
+
+/// 展开后的极简命令与思考清单卡片（1:1 对齐电脑版图 2 `NowCard`）。
+private struct ActivityStepsCard: View {
+    @Environment(\.colorScheme) private var scheme
+    let steps: [WireMessage]
+    let thinkingNotes: [String]
+    @Binding var expandedStepId: String?
+
+    @State private var showAllSteps = false
+
+    private var displayedSteps: [WireMessage] {
+        if showAllSteps || steps.count <= 8 {
+            return steps
+        }
+        return Array(steps.suffix(6))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !showAllSteps && steps.count > 8 {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showAllSteps = true }
+                } label: {
+                    Text("展开更早的 \(steps.count - displayedSteps.count) 步操作")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        .padding(.bottom, 2)
                 }
                 .buttonStyle(.plain)
             }
 
-            if expanded {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let summary = tool.summary, !summary.isEmpty {
-                        Text(summary)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(GrokTheme.primaryInk(scheme))
-                    }
-                    if let input = tool.input, !input.isEmpty {
-                        Text("入参：\(input)")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                    }
-                    if let output = tool.output, !output.isEmpty {
-                        Text("输出：\(output.prefix(600))")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+            ForEach(displayedSteps) { msg in
+                if let tool = msg.tool {
+                    let hasDetail = (tool.summary?.isEmpty == false) || (tool.input?.isEmpty == false) || (tool.output?.isEmpty == false)
+                    let isOpen = expandedStepId == msg.id
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button {
+                            guard hasDetail else { return }
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                expandedStepId = isOpen ? nil : msg.id
+                            }
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(tool.ok == nil ? "●" : (tool.ok == true ? "✓" : "✕"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(
+                                        tool.ok == nil
+                                            ? GrokTheme.accent
+                                            : (tool.ok == false ? Color.orange : GrokTheme.tertiaryInk(scheme))
+                                    )
+                                    .frame(width: 12, alignment: .center)
+
+                                Text(ActivityHelpers.cleanStepLabel(tool))
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(tool.ok == nil ? GrokTheme.primaryInk(scheme) : GrokTheme.secondaryInk(scheme))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+
+                                Spacer(minLength: 4)
+                                if hasDetail {
+                                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isOpen && hasDetail {
+                            ActivityStepDetailBox(tool: tool)
+                                .padding(.leading, 20)
+                        }
                     }
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(GrokTheme.cardSurface(scheme))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
+            if let lastThought = thinkingNotes.last, !lastThought.isEmpty {
+                Text(lastThought)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    .lineLimit(4)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(GrokTheme.raisedSurface(scheme).opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(GrokTheme.cardSurface(scheme).opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(GrokTheme.hairline(scheme), lineWidth: 0.6)
+        )
+    }
+}
+
+private struct ActivityStepDetailBox: View {
+    @Environment(\.colorScheme) private var scheme
+    let tool: WireTool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let summary = tool.summary, !summary.isEmpty {
+                Text(summary)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+            }
+            if let input = tool.input, !input.isEmpty {
+                Text("入参：\(input)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+            }
+            if let output = tool.output, !output.isEmpty {
+                Text("输出：\(output.prefix(600))")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(GrokTheme.raisedSurface(scheme).opacity(0.75))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 

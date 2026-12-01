@@ -1,6 +1,7 @@
 package dev.openmausbot.android.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -246,9 +248,11 @@ private fun BotMascotAvatarCore(
         MascotSilhouette.resolve(localShapeId, serverBody, name)
     }
 
-    val pulseProgress = if (working) {
-        val transition = rememberInfiniteTransition(label = "mascotPulse")
-        transition.animateFloat(
+    val pulseProgress: Float
+    val spinDegrees: Float
+    if (working) {
+        val transition = rememberInfiniteTransition(label = "mascotWork")
+        pulseProgress = transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -257,52 +261,71 @@ private fun BotMascotAvatarCore(
             ),
             label = "pulseVal",
         ).value
-    } else 0f
+        spinDegrees = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "spinVal",
+        ).value
+    } else {
+        pulseProgress = 0f
+        spinDegrees = 0f
+    }
 
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center,
     ) {
-        if (working) {
+        if (working && size >= 28.dp) {
             Canvas(modifier = Modifier.size(size + 6.dp)) {
-                val strokePx = (this.size.minDimension * 0.06f).coerceAtLeast(3.2f)
+                val strokePx = (this.size.minDimension * 0.055f).coerceAtLeast(3.0f)
                 val ringScale = 0.97f + 0.09f * pulseProgress
                 val radius = (this.size.minDimension / 2f) * ringScale
                 drawCircle(
-                    color = tint.copy(alpha = 0.72f - 0.50f * pulseProgress),
+                    color = tint.copy(alpha = 0.56f - 0.38f * pulseProgress),
                     radius = radius,
                     style = Stroke(width = strokePx),
                 )
             }
         }
 
-        if (!avatarUrl.isNullOrEmpty() && store != null) {
-            AuthenticatedImage(
-                store = store,
-                path = avatarUrl,
-                modifier = Modifier
-                    .size(size)
-                    .clip(CircleShape),
-                placeholder = {
-                    VectorMascotCanvas(
-                        silhouette = silhouette,
-                        tint = tint,
-                        faceIsDark = faceIsDark,
-                        working = working,
-                        pulseProgress = pulseProgress,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                },
-            )
-        } else {
-            VectorMascotCanvas(
-                silhouette = silhouette,
-                tint = tint,
-                faceIsDark = faceIsDark,
-                working = working,
-                pulseProgress = pulseProgress,
-                modifier = Modifier.fillMaxSize(),
-            )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer { rotationZ = spinDegrees },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!avatarUrl.isNullOrEmpty() && store != null) {
+                AuthenticatedImage(
+                    store = store,
+                    path = avatarUrl,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape),
+                    placeholder = {
+                        VectorMascotCanvas(
+                            silhouette = silhouette,
+                            tint = tint,
+                            faceIsDark = faceIsDark,
+                            working = working,
+                            pulseProgress = pulseProgress,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    },
+                )
+            } else {
+                VectorMascotCanvas(
+                    silhouette = silhouette,
+                    tint = tint,
+                    faceIsDark = faceIsDark,
+                    working = working,
+                    pulseProgress = pulseProgress,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }

@@ -3,12 +3,43 @@ import SwiftUI
 import UIKit
 import OpenMausBotCore
 
-/// 单聊与多人群聊统一原生聊天视图（1:1 像素级对标原版 Grok Bot）：
+/// 单聊与多人群聊统一原生聊天视图（1:1 像素级对标原版 Grok Bot 与电脑版工作态）：
 /// - 顶部液态毛玻璃三件套悬浮顶栏（左返回+其他会话未读黑圆角标 / 中群头像与标题胶囊 / 右 `···` 按钮），支持全屏左缘右滑返回；
 /// - 消息间居中时间分隔行（`今天 上午11:24`）、无描边 `#F2F2F4` Bot 气泡与纯黑胶囊用户气泡、群聊连发收尾左下角有机小头像；
 /// - 居中清雅跨 Bot 协作行（`发消息给 [小吉祥物] 队友`）；
-/// - 底部无底色单行轮播有机小吉祥物并发工作状态条（`A, B 和 另外 N 个 正在工作...`）；
+/// - 历史命令步骤自动归拢为单行折叠胶囊（`✓ 已执行 N 步操作 ⌄`），系统通知/自动审批噪音自动过滤，点开才展开命令清单；
+/// - Bot 工作中在消息流末尾直接展示旋转打转的小 Bot 吉祥物 + 趣味中文状态词（`正在琢磨 ⌄` / `正在一点点推进 ⌄`），点击小框展开实时命令；
 /// - 底部一体化大圆角液态毛玻璃悬浮胶囊输入栏（内嵌 `+` 选图与原生语音听写麦克风，有文字无缝变形发送键）。
+private enum ChatRenderEntry: Identifiable {
+    case message(WireMessage)
+    case activityRun(id: String, steps: [WireMessage], thinking: [String], at: Double)
+
+    var id: String {
+        switch self {
+        case .message(let msg): return msg.id
+        case .activityRun(let id, _, _, _): return id
+        }
+    }
+
+    var at: Double {
+        switch self {
+        case .message(let msg): return msg.at
+        case .activityRun(_, _, _, let at): return at
+        }
+    }
+
+    var wireMessage: WireMessage? {
+        if case .message(let msg) = self { return msg }
+        return nil
+    }
+}
+
+private struct ChatFeedSnapshot {
+    let entries: [ChatRenderEntry]
+    let tailSteps: [WireMessage]
+    let tailThinking: [String]
+}
+
 struct ChatConversationView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -59,12 +90,77 @@ struct ChatConversationView: View {
             if message.kind == "text" {
                 let hasText = !(message.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 let hasAtt = !(message.attachments?.isEmpty ?? true)
-                return hasText || hasAtt || message.isLivePlaceholder
+                return hasText || hasAtt
             }
             if message.kind == "thinking" { return true }
             if message.kind == "options" && message.card != nil { return true }
             if message.kind == "activity" && message.tool != nil { return true }
             return false
+        }
+    }
+
+    /// 按桌面端规则把连续工具命令与思考碎片归拢折叠；尾端进行中的步骤直接交给旋转小 Bot 工作框展示。
+    private var renderedFeed: ChatFeedSnapshot {
+        var entries: [ChatRenderEntry] = []
+        var runSteps: [WireMessage] = []
+        var runThinking: [String] = []
+        var runStartAt: Double = 0
+        var runAnchorId = ""
+
+        func flushBufferedRun() {
+            let visibleSteps = runSteps.filter { msg in
+                guard let tool = msg.tool else { return false }
+                return !ActivityHelpers.isSystemNoise(tool)
+            }
+            let nonEmptyThinking = runThinking.filter { !$0.isEmpty }
+            if !visibleSteps.isEmpty || !nonEmptyThinking.isEmpty {
+                entries.append(.activityRun(
+                    id: "run-\(runAnchorId)",
+                    steps: runSteps,
+                    thinking: nonEmptyThinking,
+                    at: runStartAt
+                ))
+            }
+            runSteps.removeAll()
+            runThinking.removeAll()
+            runStartAt = 0
+            runAnchorId = ""
+        }
+
+        for msg in messages {
+            if msg.kind == "activity", let tool = msg.tool {
+                if ActivityHelpers.resolveHandoff(message: msg, tool: tool, bots: store.bots) != nil {
+                    flushBufferedRun()
+                    entries.append(.message(msg))
+                } else {
+                    if runAnchorId.isEmpty {
+                        runAnchorId = msg.id
+                        runStartAt = msg.at
+                    }
+                    runSteps.append(msg)
+                }
+            } else if msg.kind == "thinking" {
+                let trimmed = (msg.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    if runAnchorId.isEmpty {
+                        runAnchorId = msg.id
+                        runStartAt = msg.at
+                    }
+                    runThinking.append(trimmed)
+                }
+            } else {
+                flushBufferedRun()
+                entries.append(.message(msg))
+            }
+        }
+
+        if shouldShowWorkingStatusRow {
+            let tailSteps = runSteps
+            let tailThinking = runThinking.filter { !$0.isEmpty }
+            return ChatFeedSnapshot(entries: entries, tailSteps: tailSteps, tailThinking: tailThinking)
+        } else {
+            flushBufferedRun()
+            return ChatFeedSnapshot(entries: entries, tailSteps: [], tailThinking: [])
         }
     }
 
@@ -131,58 +227,78 @@ struct ChatConversationView: View {
                                 }
                             }
 
-                            if messages.isEmpty {
+                            let feed = renderedFeed
+
+                            if feed.entries.isEmpty && !shouldShowWorkingStatusRow {
                                 emptyPlaceholder
                             }
 
-                            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                                let prev = index > 0 ? messages[index - 1] : nil
-                                let next = index + 1 < messages.count ? messages[index + 1] : nil
-                                let showTimeDivider = shouldShowTimestampDivider(prev: prev, current: message)
+                            ForEach(Array(feed.entries.enumerated()), id: \.element.id) { index, entry in
+                                switch entry {
+                                case .activityRun(_, let steps, let thinking, _):
+                                    CollapsedActivityRunView(
+                                        steps: steps,
+                                        thinkingNotes: thinking,
+                                        leadingPadding: group != nil ? 28 : 2
+                                    )
+                                    .id(entry.id)
 
-                                let isSamePrevSpeaker = !showTimeDivider
-                                    && prev != nil
-                                    && prev?.isUser == false
-                                    && prev?.kind == "text"
-                                    && prev?.from?.botId == message.from?.botId
+                                case .message(let message):
+                                    let prevEntry = index > 0 ? feed.entries[index - 1] : nil
+                                    let nextEntry = index + 1 < feed.entries.count ? feed.entries[index + 1] : nil
+                                    let prevMsg = prevEntry?.wireMessage
+                                    let nextMsg = nextEntry?.wireMessage
+                                    let showTimeDivider = shouldShowTimestampDivider(prevAt: prevEntry?.at, current: message)
 
-                                let nextShowsTimeDivider = next.map { shouldShowTimestampDivider(prev: message, current: $0) } ?? false
-                                let isSameNextSpeaker = !nextShowsTimeDivider
-                                    && next != nil
-                                    && next?.isUser == false
-                                    && next?.kind == "text"
-                                    && next?.from?.botId == message.from?.botId
+                                    let isSamePrevSpeaker = !showTimeDivider
+                                        && prevMsg != nil
+                                        && prevMsg?.isUser == false
+                                        && prevMsg?.kind == "text"
+                                        && prevMsg?.from?.botId == message.from?.botId
 
-                                let showClusterName = group != nil
-                                    && !message.isUser
-                                    && message.kind == "text"
-                                    && !isSamePrevSpeaker
+                                    let nextShowsTimeDivider = nextMsg.map { shouldShowTimestampDivider(prevAt: message.at, current: $0) } ?? false
+                                    let isSameNextSpeaker = !nextShowsTimeDivider
+                                        && nextMsg != nil
+                                        && nextMsg?.isUser == false
+                                        && nextMsg?.kind == "text"
+                                        && nextMsg?.from?.botId == message.from?.botId
 
-                                let showClusterAvatar = group != nil
-                                    && !message.isUser
-                                    && message.kind == "text"
-                                    && !isSameNextSpeaker
+                                    let showClusterName = group != nil
+                                        && !message.isUser
+                                        && message.kind == "text"
+                                        && !isSamePrevSpeaker
 
-                                if showTimeDivider {
-                                    timestampDividerRow(epochMs: message.at)
+                                    let showClusterAvatar = group != nil
+                                        && !message.isUser
+                                        && message.kind == "text"
+                                        && !isSameNextSpeaker
+
+                                    if showTimeDivider {
+                                        timestampDividerRow(epochMs: message.at)
+                                    }
+
+                                    messageRow(
+                                        message,
+                                        showSpeakerName: showClusterName,
+                                        showSpeakerAvatar: showClusterAvatar,
+                                        maxBubbleWidth: maxBubbleWidth
+                                    )
+                                    .id(message.id)
                                 }
-
-                                messageRow(
-                                    message,
-                                    showSpeakerName: showClusterName,
-                                    showSpeakerAvatar: showClusterAvatar,
-                                    maxBubbleWidth: maxBubbleWidth
-                                )
-                                .id(message.id)
                             }
 
-                            if store.pendingThinkingThreads.contains(threadId) && !messages.contains(where: { $0.isLivePlaceholder }) {
-                                thinkingBubbleRow(
-                                    speakerName: group != nil ? nil : bot?.name,
-                                    text: "正在建立响应…",
-                                    maxBubbleWidth: maxBubbleWidth
+                            if shouldShowWorkingStatusRow {
+                                LiveWorkingActivityView(
+                                    group: group,
+                                    bot: bot,
+                                    groupMembers: groupMembers,
+                                    workers: concurrentWorkers,
+                                    liveSteps: feed.tailSteps,
+                                    liveThinking: feed.tailThinking,
+                                    hasLiveStreamingText: hasLiveStreamingText,
+                                    leadingPadding: group != nil ? 28 : 2
                                 )
-                                .id("pending-thinking-bubble")
+                                .id("live-working-box")
                             }
 
                             Color.clear
@@ -196,6 +312,13 @@ struct ChatConversationView: View {
                     .onChange(of: messages.count) { _, _ in
                         withAnimation(.easeOut(duration: 0.2)) {
                             scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: shouldShowWorkingStatusRow) { _, working in
+                        if working {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                            }
                         }
                     }
                     .onChange(of: store.liveRevision) { _, _ in
@@ -404,11 +527,11 @@ struct ChatConversationView: View {
 
     // MARK: - 居中时间分隔行
 
-    private func shouldShowTimestampDivider(prev: WireMessage?, current: WireMessage) -> Bool {
+    private func shouldShowTimestampDivider(prevAt: Double?, current: WireMessage) -> Bool {
         guard current.at > 0 else { return false }
         guard current.kind == "text" || current.kind == "options" else { return false }
-        guard let prev else { return true }
-        let prevSec = prev.at > 10_000_000_000 ? prev.at / 1000.0 : prev.at
+        guard let prevAt, prevAt > 0 else { return true }
+        let prevSec = prevAt > 10_000_000_000 ? prevAt / 1000.0 : prevAt
         let currSec = current.at > 10_000_000_000 ? current.at / 1000.0 : current.at
         if currSec - prevSec >= 300 { return true }
         let prevDate = Date(timeIntervalSince1970: prevSec)
@@ -484,17 +607,13 @@ struct ChatConversationView: View {
         showSpeakerAvatar: Bool,
         maxBubbleWidth: CGFloat
     ) -> some View {
-        if message.kind == "thinking" {
-            thinkingBubbleRow(
-                speakerName: message.from?.name,
-                text: message.text ?? "正在思考…",
-                maxBubbleWidth: maxBubbleWidth
-            )
-        } else if message.kind == "options", let card = message.card {
+        if message.kind == "options", let card = message.card {
             ApprovalCardView(threadId: threadId, message: message, card: card)
                 .frame(maxWidth: maxBubbleWidth, alignment: .leading)
-        } else if message.kind == "activity", let tool = message.tool {
-            ToolActivityRowView(message: message, tool: tool)
+        } else if message.kind == "activity",
+                  let tool = message.tool,
+                  let handoff = ActivityHelpers.resolveHandoff(message: message, tool: tool, bots: store.bots) {
+            HandoffActivityRowView(message: message, tool: tool, handoff: handoff)
         } else {
             let parsed = AttachmentMarkup.split(message.text ?? "")
             let showRaw = rawMessageIds.contains(message.id)
@@ -723,31 +842,6 @@ struct ChatConversationView: View {
         }
     }
 
-    private func thinkingBubbleRow(speakerName: String?, text: String, maxBubbleWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if group != nil, let speakerName, !speakerName.isEmpty {
-                Text(speakerName)
-                    .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                    .padding(.leading, 30)
-            }
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                    .lineLimit(2)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(GrokTheme.cardSurface(scheme).opacity(0.85))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .frame(maxWidth: maxBubbleWidth, alignment: .leading)
-            .padding(.leading, group != nil ? 28 : 0)
-        }
-    }
-
     private func quoteBanner(_ quoted: WireMessage, insideUserBubble: Bool) -> some View {
         let sender = quoted.isUser ? "你" : (quoted.from?.name ?? bot?.name ?? "Bot")
         let snippet = AttachmentMarkup.split(quoted.text ?? "").displayText
@@ -771,14 +865,10 @@ struct ChatConversationView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    // MARK: - 底部悬浮区（无分割线渐隐托底 + 单行轮播工作条 + 一体化大圆角胶囊输入栏）
+    // MARK: - 底部悬浮区（无分割线渐隐托底 + 一体化大圆角胶囊输入栏）
 
     private var bottomFloatingComposerArea: some View {
         VStack(spacing: 8) {
-            if shouldShowWorkingStatusRow {
-                grokWorkingStatusStrip
-            }
-
             if !mentionSuggestions.isEmpty {
                 mentionPickerStrip
             }
@@ -833,80 +923,6 @@ struct ChatConversationView: View {
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(false)
         )
-    }
-
-    /// 原版 Grok Bot 底部无底色单行轮播并发工作状态条：左侧单个 `26pt` 有机小吉祥物（多队友并发时弹性轮播），右侧深浅层次清晰状态文案。
-    @ViewBuilder
-    private var grokWorkingStatusStrip: some View {
-        let workers = concurrentWorkers
-        if workers.count > 1 {
-            TimelineView(.periodic(from: .now, by: 1.8)) { context in
-                let slot = Int(context.date.timeIntervalSince1970 / 1.8)
-                let activeBot = workers[abs(slot) % workers.count]
-                workingStatusRowContent(activeBot: activeBot, workers: workers)
-            }
-        } else {
-            workingStatusRowContent(activeBot: workers.first ?? bot ?? groupMembers.first, workers: workers)
-        }
-    }
-
-    private func workingStatusRowContent(activeBot: WireBot?, workers: [WireBot]) -> some View {
-        HStack(spacing: 10) {
-            if let activeBot {
-                BotMascotView(
-                    bot: activeBot,
-                    localShapeId: store.localMascotShape(for: activeBot.id),
-                    size: 26,
-                    working: true
-                )
-                .id(activeBot.id)
-                .transition(.scale(scale: 0.82).combined(with: .opacity))
-                .animation(.spring(duration: 0.35), value: activeBot.id)
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-            }
-
-            Text(workingStatusAttributedText(workers: workers))
-                .font(.system(size: 14.5))
-                .lineLimit(1)
-
-            Spacer()
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 2)
-    }
-
-    private func workingStatusAttributedText(workers: [WireBot]) -> AttributedString {
-        let nameInk = GrokTheme.primaryInk(scheme).opacity(0.84)
-        let mutedInk = GrokTheme.tertiaryInk(scheme)
-
-        func styled(_ string: String, color: Color) -> AttributedString {
-            var part = AttributedString(string)
-            part.foregroundColor = color
-            return part
-        }
-
-        if group == nil {
-            return styled(hasLiveStreamingText ? "正在完成..." : "正在思考...", color: mutedInk)
-        }
-
-        if workers.isEmpty {
-            return styled(hasLiveStreamingText ? "正在完成..." : "正在工作...", color: mutedInk)
-        }
-        if workers.count == 1 {
-            if hasLiveStreamingText {
-                return styled("正在完成...", color: mutedInk)
-            }
-            return styled(workers[0].name, color: nameInk) + styled(" 正在工作...", color: mutedInk)
-        }
-        if workers.count == 2 {
-            return styled("\(workers[0].name), \(workers[1].name)", color: nameInk)
-                + styled(" 正在工作...", color: mutedInk)
-        }
-        let rest = workers.count - 2
-        return styled("\(workers[0].name), \(workers[1].name) 和 ", color: nameInk)
-            + styled("另外 \(rest) 个 正在工作...", color: mutedInk)
     }
 
     // MARK: - @提及候选条
