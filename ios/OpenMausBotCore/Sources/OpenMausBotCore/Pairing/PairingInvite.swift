@@ -45,11 +45,30 @@ public struct PairingInvite: Sendable, Equatable {
         self.name = name
     }
 
-    /// 兼容 `openmausbot://pair?...` 二维码与直接 URL+配对码解析。
+    /// 兼容 `openmausbot://pair?...` 二维码与 `https://host/pair#code=XXXX-XXXX-XXXX` 配对链接解析。
     public static func parse(_ raw: String) -> PairingInvite? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let components = URLComponents(string: trimmed),
-              components.scheme?.lowercased() == "openmausbot",
+        guard let components = URLComponents(string: trimmed) else {
+            return nil
+        }
+
+        let scheme = components.scheme?.lowercased()
+        if (scheme == "http" || scheme == "https"),
+           let fragment = components.fragment,
+           let baseURL = normalizeServerURL(trimmed) {
+            let fragItems = fragment.split(separator: "&").reduce(into: [String: String]()) { acc, part in
+                let kv = part.split(separator: "=", maxSplits: 1).map(String.init)
+                if kv.count == 2 {
+                    acc[kv[0]] = kv[1].removingPercentEncoding ?? kv[1]
+                }
+            }
+            if let rawCode = fragItems["code"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               rawCode.count >= 12 {
+                return PairingInvite(primaryBaseURL: baseURL, fallbackBaseURLs: [], token: rawCode, code: rawCode, name: baseURL.host)
+            }
+        }
+
+        guard scheme == "openmausbot",
               components.host?.lowercased() == "pair" else {
             return nil
         }

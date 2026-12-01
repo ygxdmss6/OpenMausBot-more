@@ -348,6 +348,124 @@ public actor APIClient {
         return res.group
     }
 
+    // MARK: - 创建与更新 Bot（含造型、颜色与置顶）
+
+    public func createBot(
+        name: String,
+        color: MausColor,
+        mascotBody: String? = nil,
+        mascotBodyColor: String? = nil,
+        mascotFaceColor: String? = nil,
+        section: String? = nil
+    ) async throws -> WireBot {
+        struct Body: Encodable {
+            let name: String
+            let color: String
+            let mascotBody: String?
+            let mascotBodyColor: String?
+            let mascotFaceColor: String?
+            let section: String?
+        }
+        let res: BotCreateResponse = try await request(
+            method: "POST",
+            path: "/api/bots",
+            body: Body(
+                name: name,
+                color: color.rawValue,
+                mascotBody: mascotBody,
+                mascotBodyColor: mascotBodyColor,
+                mascotFaceColor: mascotFaceColor,
+                section: section
+            )
+        )
+        return res.bot
+    }
+
+    public func patchBot(
+        botId: String,
+        pinned: Bool? = nil,
+        name: String? = nil,
+        color: MausColor? = nil,
+        mascotBody: String? = nil,
+        mascotBodyColor: String? = nil
+    ) async throws -> WireBot? {
+        struct Body: Encodable {
+            let pinned: Bool?
+            let name: String?
+            let color: String?
+            let mascotBody: String?
+            let mascotBodyColor: String?
+        }
+        struct Envelope: Decodable {
+            let bot: WireBot?
+        }
+        let res: Envelope = try await request(
+            method: "PATCH",
+            path: "/api/bots/\(botId)",
+            body: Body(
+                pinned: pinned,
+                name: name,
+                color: color?.rawValue,
+                mascotBody: mascotBody,
+                mascotBodyColor: mascotBodyColor
+            )
+        )
+        return res.bot
+    }
+
+    // MARK: - 关联应用（Connectors / 插件 / MCP）
+
+    public func fetchConnectorCatalog() async throws -> ConnectorCatalogResponse {
+        try await request(method: "GET", path: "/api/connectors/catalog")
+    }
+
+    public func fetchConnectedConnectors(fresh: Bool = false) async throws -> ConnectorConnectedResponse {
+        guard let url = buildURL(path: "/api/connectors/connected") else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if fresh {
+            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
+        if let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return try await execute(req)
+    }
+
+    public func fetchConnectorSuggestions() async throws -> ConnectorSuggestionsResponse {
+        try await request(method: "GET", path: "/api/connectors/suggestions")
+    }
+
+    public func authorizeConnector(slug: String, alias: String? = nil) async throws -> ConnectorAuthorizeResponse {
+        struct Body: Encodable { let alias: String? }
+        let safeSlug = slug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? slug
+        return try await request(
+            method: "POST",
+            path: "/api/connectors/\(safeSlug)/authorize",
+            body: Body(alias: alias)
+        )
+    }
+
+    public func disconnectConnector(slug: String, accountId: String? = nil) async throws {
+        let safeSlug = slug.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? slug
+        let path: String
+        if let accountId, !accountId.isEmpty {
+            let safeId = accountId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? accountId
+            path = "/api/connectors/\(safeSlug)/accounts/\(safeId)"
+        } else {
+            path = "/api/connectors/\(safeSlug)"
+        }
+        let _: EmptyResponse = try await request(method: "DELETE", path: path)
+    }
+
+    public func fetchMCPServers() async throws -> [MCPServerSummary] {
+        let res: MCPServersResponse = try await request(method: "GET", path: "/api/mcp/servers")
+        return res.servers ?? []
+    }
+
     // MARK: - 附件上传、带鉴权下载与语音合成
 
     public func uploadImage(data: Data, mime: String, uploadId: String = UUID().uuidString) async throws -> UploadedAttachment {

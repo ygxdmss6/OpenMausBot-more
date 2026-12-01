@@ -167,6 +167,7 @@ struct ChatConversationView: View {
                 }
             }
         }
+        .toolbar(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -227,7 +228,12 @@ struct ChatConversationView: View {
                     } else {
                         HStack(spacing: -6) {
                             ForEach(Array(groupMembers.prefix(3))) { member in
-                                BotMascotView(bot: member, size: 22, working: activeSet.contains(member.id))
+                                BotMascotView(
+                                    bot: member,
+                                    localShapeId: store.localMascotShape(for: member.id),
+                                    size: 22,
+                                    working: activeSet.contains(member.id)
+                                )
                             }
                             if groupMembers.count > 3 {
                                 Text("+\(groupMembers.count - 3)")
@@ -244,7 +250,12 @@ struct ChatConversationView: View {
                         .foregroundStyle(GrokTheme.primaryInk(scheme))
                         .lineLimit(1)
                 } else if let bot {
-                    BotMascotView(bot: bot, size: 24, working: bot.isWorking)
+                    BotMascotView(
+                        bot: bot,
+                        localShapeId: store.localMascotShape(for: bot.id),
+                        size: 24,
+                        working: bot.isWorking
+                    )
                     Text(bot.name)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(GrokTheme.primaryInk(scheme))
@@ -333,7 +344,7 @@ struct ChatConversationView: View {
                         Spacer(minLength: 32)
                     } else if group != nil {
                         if let speakerBot {
-                            BotMascotView(bot: speakerBot, size: 22)
+                            BotMascotView(bot: speakerBot, localShapeId: store.localMascotShape(for: speakerBot.id), size: 22)
                         } else if let from = message.from {
                             BotMascotView(name: from.name, colorName: from.color, size: 22)
                         }

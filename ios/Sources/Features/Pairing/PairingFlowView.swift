@@ -20,7 +20,7 @@ struct PairingFlowView: View {
                         Text("连接你的 OpenMausBot")
                             .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(GrokTheme.primaryInk(scheme))
-                        Text("扫描电脑端「设置 → 设备」中的配对二维码，或输入服务器地址与 6 位配对码即可同步全部 Bot 与群聊。")
+                        Text("扫描电脑端「设置 → 设备 → 添加设备」中的二维码，或输入服务器地址与 12 位配对码即可同步全部 Bot 与群聊。")
                             .font(.system(size: 14.5))
                             .foregroundStyle(GrokTheme.secondaryInk(scheme))
                             .multilineTextAlignment(.center)
@@ -63,8 +63,8 @@ struct PairingFlowView: View {
                                 .background(GrokTheme.cardSurface(scheme))
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                            TextField("6 位配对码（或粘贴配对链接）", text: $codeInput)
-                                .textInputAutocapitalization(.never)
+                            TextField("12 位配对码（如 7KQ2-M9XD-H4TP）或配对链接", text: $codeInput)
+                                .textInputAutocapitalization(.characters)
                                 .autocorrectionDisabled()
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 12)
@@ -166,12 +166,13 @@ struct PairingFlowView: View {
     }
 
     private func submitManual() async {
+        let trimmedServer = serverInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedCode = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let invite = PairingInvite.parse(trimmedCode) {
+        if let invite = PairingInvite.parse(trimmedCode) ?? PairingInvite.parse(trimmedServer) {
             await submitInvite(invite)
             return
         }
-        guard let url = PairingInvite.normalizeServerURL(serverInput) else {
+        guard let url = PairingInvite.normalizeServerURL(trimmedServer) else {
             errorMessage = "请输入合法的服务器地址（如 bot.example.com 或 192.168.1.10:8799）"
             return
         }

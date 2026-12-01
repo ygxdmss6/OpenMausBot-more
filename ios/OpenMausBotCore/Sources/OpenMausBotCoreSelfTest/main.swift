@@ -99,6 +99,14 @@ struct OpenMausBotCoreSelfTest {
         assertEqual(UploadedAttachment.httpPath(for: #"C:\data\attachments\abc-123.png"#), "/api/attachments/abc-123.png", "windows disk path to attachment url")
         assertEqual(UploadedAttachment.httpPath(for: "/api/attachments/already.webp"), "/api/attachments/already.webp", "keep api attachment url")
 
+        // 8. HTTPS #code=12位码 配对链接与连接器响应解码
+        let hashInvite = PairingInvite.parse("https://bot.example.com/pair#code=7KQ2-M9XD-H4TP")
+        assertEqual(hashInvite?.primaryBaseURL.absoluteString, "https://bot.example.com", "https hash invite host")
+        assertEqual(hashInvite?.token, "7KQ2-M9XD-H4TP", "https hash invite token")
+        let catJSON = #"{"configured":true,"cards":[{"slug":"gmail","label":"Gmail","blurb":"Search and send email","logo":null,"domain":"gmail.com","categories":["communication"]}]}"#
+        let cat = try dec.decode(ConnectorCatalogResponse.self, from: Data(catJSON.utf8))
+        assertEqual(cat.cards.first?.slug, "gmail", "connector catalog decode")
+
         if failed > 0 {
             fputs("OpenMausBotCoreSelfTest: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

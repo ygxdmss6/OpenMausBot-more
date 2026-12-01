@@ -33,11 +33,42 @@ final class AppStore {
     private let profilesKey = "omb.ios.profiles.v1"
     private let activeProfileKey = "omb.ios.activeProfileId.v1"
     private let appearanceKey = "omb.ios.appearance.v1"
+    private let heroBotKey = "omb.ios.heroBotId.v1"
+    private let localShapesKey = "omb.ios.localMascotShapes.v1"
 
     var profiles: [ServerProfile] = []
     var activeProfileId: String?
     var appearance: AppAppearance = .system {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: appearanceKey) }
+    }
+    var preferredHeroBotId: String? {
+        didSet { UserDefaults.standard.set(preferredHeroBotId, forKey: heroBotKey) }
+    }
+    var localMascotShapes: [String: String] = [:]
+
+    // MARK: - 关联应用与连接器状态
+
+    var connectorCatalog: [ToolkitCard] = []
+    var connectorStates: [String: ConnectorServiceState] = [:]
+    var connectorSuggestions: [ToolkitCard] = []
+    var mcpServers: [MCPServerSummary] = []
+    var connectorsConfigured: Bool = true
+    var loadingConnectors: Bool = false
+
+    var connectedAppsCount: Int {
+        let connectorCount = connectorStates.values.filter(\.connected).count
+        let mcpCount = mcpServers.filter { $0.connected == true || $0.status?.lowercased() == "connected" }.count
+        return connectorCount + mcpCount
+    }
+
+    var heroBot: WireBot? {
+        if let preferredHeroBotId, let match = bots.first(where: { $0.id == preferredHeroBotId }) {
+            return match
+        }
+        if let pinned = bots.first(where: { $0.pinned == true }) {
+            return pinned
+        }
+        return bots.first
     }
 
     // MARK: - 核心业务状态
@@ -81,6 +112,117 @@ final class AppStore {
         if let savedAppearance = UserDefaults.standard.string(forKey: appearanceKey),
            let parsed = AppAppearance(rawValue: savedAppearance) {
             appearance = parsed
+        }
+        preferredHeroBotId = UserDefaults.standard.string(forKey: heroBotKey)
+        if let savedShapes = UserDefaults.standard.dictionary(forKey: localShapesKey) as? [String: String] {
+            localMascotShapes = savedShapes
+        }
+    }
+
+    func localMascotShape(for botId: String) -> String? {
+        localMascotShapes[botId]
+    }
+
+    func saveLocalMascotShape(_ shapeId: String, for botId: String) {
+        localMascotShapes[botId] = shapeId
+        UserDefaults.standard.set(localMascotShapes, forKey: localShapesKey)
+    }
+
+    func setHeroBot(_ botId: String) async {
+        preferredHeroBotId = botId
+        Haptics.light()
+        guard let client = apiClient else { return }
+        if let updated = try? await client.patchBot(botId: botId, pinned: true),
+           let idx = bots.firstIndex(where: { $0.id == updated.id }) {
+            bots[idx] = updated
+        }
+    }
+
+    func createBot(
+        name: String,
+        color: MausColor,
+        mascotBody: String,
+        localShapeId: String,
+        mascotBodyColor: String,
+        mascotFaceColor: String?
+    ) async throws -> WireBot {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let created = try await client.createBot(
+            name: name,
+            color: color,
+            mascotBody: mascotBody,
+            mascotBodyColor: mascotBodyColor,
+            mascotFaceColor: mascotFaceColor
+        )
+        saveLocalMascotShape(localShapeId, for: created.id)
+        if !bots.contains(where: { $0.id == created.id }) {
+            bots.insert(created, at: 0)
+        }
+        Haptics.success()
+        return created
+    }
+
+    func loadConnectors(fresh: Bool = false) async {
+        guard let client = apiClient else { return }
+        loadingConnectors = true
+        defer { loadingConnectors = false }
+
+        async let catalogTask = try? client.fetchConnectorCatalog()
+        async let connectedTask = try? client.fetchConnectedConnectors(fresh: fresh)
+        async let suggestionsTask = try? client.fetchConnectorSuggestions()
+        async let mcpTask = try? client.fetchMCPServers()
+
+        if let catalog = await catalogTask {
+            connectorCatalog = catalog.cards
+            connectorsConfigured = catalog.configured ?? true
+        }
+        if let connected = await connectedTask {
+            connectorStates = connected.services
+            if let cfg = connected.configured {
+                connectorsConfigured = cfg
+            }
+        }
+        if let suggestions = await suggestionsTask, let cards = suggestions.cards {
+            connectorSuggestions = cards
+        }
+        if let servers = await mcpTask {
+            mcpServers = servers
+        }
+    }
+
+    func startAuthorizeConnector(slug: String) async throws -> URL? {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let response = try await client.authorizeConnector(slug: slug)
+        if let raw = response.url, let url = URL(string: raw) {
+            return url
+        }
+        if let error = response.error, !error.isEmpty {
+            throw OpenMausBotAPIError.serverError(status: 400, message: error)
+        }
+        return nil
+    }
+
+    func disconnectConnector(slug: String, accountId: String? = nil) async throws {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        try await client.disconnectConnector(slug: slug, accountId: accountId)
+        await loadConnectors(fresh: true)
+        Haptics.light()
+    }
+
+    func lastActivityTimestamp(for target: ChatTarget) -> Double {
+        switch target {
+        case .bot(let id):
+            guard let bot = bots.first(where: { $0.id == id }) else { return 0 }
+            if let msgAt = messagesByThread[bot.threadId]?.last(where: { $0.kind == "text" || $0.kind == "options" })?.at {
+                return msgAt
+            }
+            return bot.tasks?.compactMap(\.updatedAt).max() ?? 0
+        case .group(let id):
+            guard let group = groups.first(where: { $0.id == id }) else { return 0 }
+            if let msgAt = messagesByThread[group.threadId]?.last(where: { $0.kind == "text" || $0.kind == "options" })?.at {
+                return msgAt
+            }
+            return group.tasks?.compactMap(\.updatedAt).max() ?? group.createdAt ?? 0
         }
     }
 

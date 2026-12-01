@@ -171,5 +171,12 @@ struct OpenMausBotCoreTests {
         #expect(UploadedAttachment.httpPath(for: "/var/data/attachments/abc-123.jpg") == "/api/attachments/abc-123.jpg")
         #expect(UploadedAttachment.httpPath(for: #"C:\data\attachments\abc-123.png"#) == "/api/attachments/abc-123.png")
         #expect(UploadedAttachment.httpPath(for: "/api/attachments/already.webp") == "/api/attachments/already.webp")
+
+        let hashInvite = PairingInvite.parse("https://bot.example.com/pair#code=7KQ2-M9XD-H4TP")
+        #expect(hashInvite?.primaryBaseURL.absoluteString == "https://bot.example.com")
+        #expect(hashInvite?.token == "7KQ2-M9XD-H4TP")
+        let catJSON = #"{"configured":true,"cards":[{"slug":"gmail","label":"Gmail","blurb":"Search and send email","logo":null,"domain":"gmail.com","categories":["communication"]}]}"#
+        let cat = try JSONDecoder().decode(ConnectorCatalogResponse.self, from: Data(catJSON.utf8))
+        #expect(cat.cards.first?.slug == "gmail")
     }
 }

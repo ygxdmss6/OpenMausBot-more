@@ -616,6 +616,102 @@ public struct GroupUpdateResponse: Codable, Sendable {
     public let group: WireGroup?
 }
 
+public struct BotCreateResponse: Codable, Sendable {
+    public let bot: WireBot
+    public let paused: Bool?
+}
+
+// MARK: - 连接应用（Connectors / 插件 / MCP）
+
+public struct ToolkitCard: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { slug }
+    public let slug: String
+    public let label: String
+    public let blurb: String
+    public let logo: String?
+    public let noAuth: Bool?
+    public let domain: String?
+    public let categories: [String]?
+
+    public init(
+        slug: String,
+        label: String,
+        blurb: String,
+        logo: String? = nil,
+        noAuth: Bool? = nil,
+        domain: String? = nil,
+        categories: [String]? = nil
+    ) {
+        self.slug = slug
+        self.label = label
+        self.blurb = blurb
+        self.logo = logo
+        self.noAuth = noAuth
+        self.domain = domain
+        self.categories = categories
+    }
+}
+
+public struct ConnectedAccountSummary: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let alias: String?
+    public let status: String
+
+    public init(id: String, alias: String? = nil, status: String = "ACTIVE") {
+        self.id = id
+        self.alias = alias
+        self.status = status
+    }
+}
+
+public struct ConnectorServiceState: Codable, Sendable, Equatable {
+    public let connected: Bool
+    public let pending: Bool?
+    public let status: String?
+    public let accounts: [ConnectedAccountSummary]?
+
+    public init(connected: Bool, pending: Bool? = nil, status: String? = nil, accounts: [ConnectedAccountSummary]? = nil) {
+        self.connected = connected
+        self.pending = pending
+        self.status = status
+        self.accounts = accounts
+    }
+}
+
+public struct ConnectorCatalogResponse: Codable, Sendable {
+    public let configured: Bool?
+    public let mode: String?
+    public let source: String?
+    public let cards: [ToolkitCard]
+}
+
+public struct ConnectorConnectedResponse: Codable, Sendable {
+    public let configured: Bool?
+    public let services: [String: ConnectorServiceState]
+}
+
+public struct ConnectorSuggestionsResponse: Codable, Sendable {
+    public let cards: [ToolkitCard]?
+}
+
+public struct ConnectorAuthorizeResponse: Codable, Sendable {
+    public let url: String?
+    public let error: String?
+}
+
+public struct MCPServerSummary: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { name }
+    public let name: String
+    public let url: String?
+    public let command: String?
+    public let connected: Bool?
+    public let status: String?
+}
+
+public struct MCPServersResponse: Codable, Sendable {
+    public let servers: [MCPServerSummary]?
+}
+
 // MARK: - SSE 实时事件与帧
 
 public struct RuntimeEvent: Codable, Sendable, Equatable {
