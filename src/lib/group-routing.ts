@@ -18,6 +18,7 @@ export function effectiveDefaultResponder(
   if (value?.kind === "auto") {
     return value.fallbackBotId && members.some((member) => member.id === value.fallbackBotId) ? value : { kind: "auto" };
   }
+  if (members.length > 1) return { kind: "everyone" };
   return members[0] ? { kind: "member", botId: members[0].id } : { kind: "mentions" };
 }
 
@@ -31,7 +32,7 @@ export function defaultResponderName(group: Group, members: Bot[]): string | nul
 export function groupResponseHint(group: Group, members: Bot[], { jevOn = true }: { jevOn?: boolean } = {}): string {
   if (group.dm) return t("room.hint.dm");
   const value = effectiveDefaultResponder(group, members);
-  if (value.kind === "everyone") return t("room.hint.everyone");
+  if (value.kind === "everyone") return t("room.hint.everyoneAutonomous");
   if (value.kind === "mentions") return t("room.hint.mentions");
   if (value.kind === "auto" && jevOn) return t("room.hint.auto");
   const name = defaultResponderName(group, members) ?? t("room.hint.leadFallback");

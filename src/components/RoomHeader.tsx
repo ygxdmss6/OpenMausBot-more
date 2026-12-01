@@ -58,7 +58,7 @@ export function DefaultResponderSelect({ group, members }: { group: Group; membe
       </optgroup>
       <optgroup label={t("room.responder.groupBehavior")}>
         <option value="auto">{jevOn ? t("room.responder.autoOption") : t("room.responder.autoOptionOff")}</option>
-        <option value="everyone">{t("room.responder.everyoneOption")}</option>
+        <option value="everyone">{t("room.responder.everyoneAutonomousOption")}</option>
         <option value="mentions">{t("room.responder.mentionsOption")}</option>
       </optgroup>
     </Select>

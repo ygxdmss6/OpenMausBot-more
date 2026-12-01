@@ -120,20 +120,20 @@ describe("the Room panel's card", () => {
 });
 
 describe("Who responds", () => {
-  it("lists each member, then MausBot choosing, everyone and mentions only, and writes what the header picker writes", async () => {
+  it("lists everyone, MausBot choosing, mentions only, then each member, and writes what the header picker writes", async () => {
     render(room());
     click($('[data-panel-page="responder"]'));
     await settle();
     expect(page()).toBe("responder");
     const choices = [...document.querySelectorAll("[data-panel-choice]")].map((row) => [row.getAttribute("data-panel-choice"), row.textContent, row.getAttribute("aria-checked")]);
     expect(choices).toEqual([
+      ["everyone", "EveryoneEvery bot sees plain messages and decides whether to reply; bots that have nothing to add stay silent.", "false"],
+      ["auto", "Let MausBot choose", "false"],
+      ["mentions", "Only who I @mention", "false"],
       ["member:lead", "Desk Manager", "true"],
       ["member:bench", "Vendor Bench", "false"],
       ["member:paper", "Paperwork", "false"],
       ["member:match", "Matcher", "false"],
-      ["auto", "Let MausBot choose", "false"],
-      ["everyone", "Everyone", "false"],
-      ["mentions", "Only who I @mention", "false"],
     ]);
     click($('[data-panel-choice="auto"]'));
     click($('[data-panel-choice="member:bench"]'));

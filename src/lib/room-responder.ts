@@ -19,7 +19,7 @@ export function responderTitle(group: Group, members: Bot[], jevOn: boolean): st
   const responder = effectiveDefaultResponder(group, members);
   const lead = responder.kind === "member" ? members.find((member) => member.id === responder.botId) : undefined;
   return responder.kind === "everyone"
-    ? t("room.responder.everyone")
+    ? t("room.responder.everyoneAutonomous")
     : responder.kind === "mentions"
       ? t("room.responder.mentions")
       : responder.kind === "auto"

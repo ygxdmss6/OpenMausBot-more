@@ -19,11 +19,15 @@ export function ResponderPage({ group, members }: { group: Group; members: Bot[]
   };
   const behaviours: { choice: ResponderChoice; title: string; hint?: string }[] = [
     {
+      choice: "everyone",
+      title: t("room.panel.responder.everyone"),
+      hint: t("room.panel.responder.everyoneHint"),
+    },
+    {
       choice: "auto",
       title: t("room.panel.responder.autoOption"),
       hint: jevOn ? undefined : t("room.responder.autoOff", { name: defaultResponderName(group, members) ?? t("room.responder.leadFallback") }),
     },
-    { choice: "everyone", title: t("room.panel.responder.everyone") },
     { choice: "mentions", title: t("room.panel.responder.mentions") },
   ];
   const turns = String(group.turnsPerMember ?? 1);
@@ -34,6 +38,16 @@ export function ResponderPage({ group, members }: { group: Group; members: Bot[]
     <>
       <div role="radiogroup" aria-label={t("room.panel.whoResponds")}>
         <Card>
+          {behaviours.map(({ choice, title, hint }) => (
+            <RadioRow
+              key={choice}
+              data-panel-choice={choice}
+              title={title}
+              hint={hint}
+              checked={current === choice}
+              onClick={() => choose(choice)}
+            />
+          ))}
           {members.map((member) => (
             <RadioRow
               key={member.id}
@@ -46,16 +60,6 @@ export function ResponderPage({ group, members }: { group: Group; members: Bot[]
               }
               checked={current === `member:${member.id}`}
               onClick={() => choose(`member:${member.id}`)}
-            />
-          ))}
-          {behaviours.map(({ choice, title, hint }) => (
-            <RadioRow
-              key={choice}
-              data-panel-choice={choice}
-              title={title}
-              hint={hint}
-              checked={current === choice}
-              onClick={() => choose(choice)}
             />
           ))}
         </Card>

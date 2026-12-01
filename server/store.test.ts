@@ -146,7 +146,7 @@ describe("Store", () => {
     store.onChange((change) => changes.push(change));
 
     expect(store.deleteBot(ben.id)).toBe(true);
-    expect(store.group(room.id)).toMatchObject({ memberIds: [ada.id, cleo.id], defaultResponder: { kind: "member", botId: ada.id } });
+    expect(store.group(room.id)).toMatchObject({ memberIds: [ada.id, cleo.id], defaultResponder: { kind: "everyone" } });
     expect(store.group(room.id)?.turnStartedAt).toBeUndefined();
     expect(store.group(pair.id)?.memberIds).toEqual([ada.id, ben.id]);
     expect(changes).toContainEqual({ type: "group", groupId: room.id });
@@ -182,7 +182,7 @@ describe("Store", () => {
     writeFileSync(groupsFile, JSON.stringify(saved));
 
     const restarted = new Store(selection);
-    expect(restarted.group(room.id)).toMatchObject({ memberIds: [ada.id, cleo.id], defaultResponder: { kind: "member", botId: ada.id } });
+    expect(restarted.group(room.id)).toMatchObject({ memberIds: [ada.id, cleo.id], defaultResponder: { kind: "everyone" } });
     const persisted = JSON.parse(readFileSync(groupsFile, "utf8")).find((g: { id: string }) => g.id === room.id);
     expect(persisted.memberIds).toEqual([ada.id, cleo.id]);
   });
@@ -1031,13 +1031,14 @@ describe("Store", () => {
     expect(first.color).not.toBe(second.color);
   });
 
-  it("defaults a room to its first member and repairs the lead when membership changes", () => {
+  it("defaults a multi-bot room to everyone and repairs a single-member lead when membership changes", () => {
     const store = new Store(selection);
     const first = store.createBot();
     const second = store.createBot();
     const group = store.createGroup("Team", [first.id, second.id]);
 
-    expect(group.defaultResponder).toEqual({ kind: "member", botId: first.id });
+    expect(group.defaultResponder).toEqual({ kind: "everyone" });
+    store.patchGroup(group.id, { defaultResponder: { kind: "member", botId: first.id } });
     store.patchGroup(group.id, { memberIds: [second.id] });
     expect(group.defaultResponder).toEqual({ kind: "member", botId: second.id });
 
@@ -1076,7 +1077,7 @@ describe("Store", () => {
     });
   });
 
-  it("migrates old rooms without routing to their first member", () => {
+  it("migrates old multi-bot rooms without routing to everyone", () => {
     const store = new Store(selection);
     const first = store.createBot();
     const second = store.createBot();
@@ -1087,7 +1088,7 @@ describe("Store", () => {
     writeFileSync(groupsFile, JSON.stringify(saved));
 
     const reloaded = new Store(selection);
-    expect(reloaded.group(group.id)?.defaultResponder).toEqual({ kind: "member", botId: first.id });
+    expect(reloaded.group(group.id)?.defaultResponder).toEqual({ kind: "everyone" });
   });
 
   it("persists bots and messages across a restart, resetting busy", () => {

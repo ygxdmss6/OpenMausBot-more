@@ -91,7 +91,7 @@ import { landTurnFiles, parkedFilesKey, settleParkedFiles, takeParkedFiles, type
 import { createReplyVoiceNotes } from "./host/reply-voice-notes.ts";
 import { runtimeRequestCardFields } from "./request-card.ts";
 import type { DirectSendInput, DirectSendReceipt } from "./direct-send.ts";
-import { finishedWithoutSummaryLine, ROOM_SUMMARY_REASK, roomTurnNarrationIds, roomTurnReply } from "./room-reply.ts";
+import { finishedWithoutSummaryLine, OptionalReplyGate, optionalReplyRoomTail, ROOM_OPTIONAL_REPLY_SYSTEM_PROMPT, ROOM_SUMMARY_REASK, roomTurnNarrationIds, roomTurnReply } from "./room-reply.ts";
 import { chosenPlace, pickComputer } from "./computer-selection.ts";
 import * as boat from "./boat.ts"; import { keyHint, keyStatus, nestedKeyStatus, withoutKeyHints } from "./key-hint.ts";
 import { cloudComputerRpc } from "./cloud-computer-tools.ts"; import { createBoatRecovery } from "./boat-recovery.ts"; import { CLOUD_COMPUTER_PERSON_LINES, CLOUD_COMPUTER_REPLACING, CLOUD_COMPUTER_RESTARTING, CLOUD_COMPUTER_RESTORING, CLOUD_COMPUTER_WAKING, RUN_COMPUTER_LINES } from "../shared/cloud-computer-recovery.ts"; import { boatReadiness } from "./boat-ready.ts"; import { createRunComputerGate } from "./host/cloud-computer-run-gate.ts"; import { cloudComputerDisk } from "./cloud-computer-disk.ts"; import { runComputerMemory } from "./host/cloud-computer-run-memory.ts";
@@ -3469,11 +3469,14 @@ type GroupTurnOperation = {
   /** The person's room line this run answers (its member turns, mentions included, act for whoever wrote it), or the handed-on work it does. */
   requestMessageId?: string; handedFor?: HandedRun; /** Whether a person's own line started this run, or the work handed on to it traces to one (usage-caps.ts). */ personStarted?: boolean; /** A coordinated run that already started carries on: no usage cap refuses it. */ continuesRun?: boolean; /** Started by what a far member of the room wrote (server/bot-link/far-side.ts). */ farSide?: boolean;
   goalRun?: LiveGoalRun; /** What the person pointed at in a member's page; taken once by the page's bot (takeRoomPick). */ pick?: RoomPick;
+  /** Open group chat turn: each member sees the message and may stay silent with [NO_REPLY] when it is outside its role. */
+  optionalReply?: boolean;
 };
 
 // Wider than busyBotId (setup and queued responders too), so polling clients never mistake a handoff for completion.
 const groupTurnOperations = new Map<string, Set<GroupTurnOperation>>();
 const groupSpeakers = new Map<string, RoomSpeaker>();
+const optionalReplyGates = new Map<string, { gate: OptionalReplyGate; generation: string }>();
 const roomSpeakers = createRoomSpeakers({
   speakers: groupSpeakers, operations: groupTurnOperations, group: (id) => store.group(id), groupTasks: (id) => store.groupTasks(id), groupByThread: (threadId) => store.groupByThread(threadId),
   engine: (threadId) => runningTurnEngines.has(threadId), liveTurn: (threadId) => liveTurns.running(threadId) !== undefined, settling: (threadId) => settlingTurns.has(threadId),
@@ -6312,8 +6315,24 @@ bus.subscribe((event: RuntimeEvent) => {
     };
     broadcast({ kind: "runtime", event: publicAssistantEvent });
   }
+  const optionalGate = !goalCoordinatorTurn && !ambiguousCoordinatorText
+    ? optionalReplyGates.get(event.threadId)?.gate
+    : undefined;
+  let optionalDeltaBroadcasted = false;
+  if (optionalGate && event.type === "content.delta" && event.streamKind === "assistant_text") {
+    const decision = optionalGate.onDelta(event);
+    if (decision.action === "hold") return;
+    const speakerId = groupSpeakers.get(event.threadId)?.botId;
+    for (const pending of decision.events) {
+      broadcast({ kind: "runtime", event: publicReplyEvent(pending, speakerId) });
+    }
+    optionalDeltaBroadcasted = true;
+  }
+  if (optionalGate && event.type === "item.completed" && event.itemType === "assistant_text") {
+    if (optionalGate.onItemCompleted(event) === "suppress") return;
+  }
   const privateImageEvent = event.type === "item.completed" && event.itemType === "assistant_image";
-  if (!privateImageEvent) {
+  if (!privateImageEvent && !optionalDeltaBroadcasted) {
     // Exact executable input is internal; the bus's persistence redactor does not scrub the live event.
     const publicEvent = event.type === "request.opened" ? { ...event, command: undefined, commandLine: undefined, reads: undefined } : publicReplyEvent(event, groupSpeakers.get(event.threadId)?.botId);
     broadcast({ kind: "runtime", event: publicEvent });
@@ -6806,7 +6825,8 @@ bus.subscribe((event: RuntimeEvent) => {
           const current = store.group(group.id);
           if (current) broadcast({ kind: "group", group: publicGroupState(current) });
         }).catch(() => {});
-        if (completedTurnId) {
+        const silentOptional = optionalReplyGates.get(event.threadId)?.gate.isSilent() === true;
+        if (completedTurnId && !silentOptional) {
           void scheduleTurnDigest({
             botId: speaker.botId, botName: speaker.name,
             threadId: event.threadId, turnId: completedTurnId,
@@ -6817,13 +6837,17 @@ bus.subscribe((event: RuntimeEvent) => {
           });
         }
         liveTurnByThread.delete(event.threadId);
-        if (event.ok && !stopped && speakingBot) notify(buildMentionNotification(store, speakingBot, group, { threadId: event.threadId, turnId: completedTurnId, reply, profileName: CLOUD_TEAM ? undefined : cfg.profile?.name }));
+        if (event.ok && !stopped && !silentOptional && speakingBot) notify(buildMentionNotification(store, speakingBot, group, { threadId: event.threadId, turnId: completedTurnId, reply, profileName: CLOUD_TEAM ? undefined : cfg.profile?.name }));
       }
       if (speaker) {
+        const silentOptional = optionalReplyGates.get(event.threadId)?.gate.isSilent() === true;
         releaseTurnResources(turnResourceOwners.get(event.threadId));
         groupSpeakers.delete(event.threadId);
         const remaining = group ? activeGroupSpeaker(group.id) : undefined;
-        if (group) markGroupThreadUnreadAfterTurn(store, group.id, event.threadId, remaining?.botId ?? null);
+        if (group) {
+          if (silentOptional) store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null });
+          else markGroupThreadUnreadAfterTurn(store, group.id, event.threadId, remaining?.botId ?? null);
+        }
         const speakingBot = store.bot(speaker.botId);
         if (speakingBot?.busy) store.setActivity(speakingBot.id, "idle");
       }
@@ -9951,12 +9975,14 @@ async function runClaimedGroupMemberTurn(
   const outsideRoom = integrations.agents && orchestration && !orchestration.roomHandoffId
     ? reachablePeers(store.bots, bot).filter((peer) => !readyGroup.memberIds.includes(peer.id))
     : [];
+  const optionalReply = Boolean(operation?.optionalReply) && hop === 0 && !orchestration && !cardContinuation && !readyGroup.dm;
   const system = [
     `You are ${bot.name}, a bot in the room "${readyGroup.name}" in OpenMausBot.`,
     bot.title && `Role: ${bot.title}.`,
     bot.description && `About: ${bot.description}`,
     `Room members: ${roster}, and ${typeof userName === "string" ? `${userName} (the human)` : roomPeople(threadId, userName)}.`,
     readyGroup.bulletin.trim() && `Room bulletin (shared instructions for everyone):\n${readyGroup.bulletin.trim()}`,
+    optionalReply && ROOM_OPTIONAL_REPLY_SYSTEM_PROMPT,
     `Reply as yourself, briefly and conversationally. To bring a teammate in, mention them like @Name — they'll see the conversation and respond.${readyGroup.dm ? "" : ` To get ${typeof userName === "string" ? `${userName}'s` : "a person's"} attention or ask them something blocking, write @you.`} A "[reacted 👍 to …]" line is that person's whole reply to the message it names: 👍 means yes, go ahead when that message asked them something or offered to do something, and only got it (start no new work) when it just told them something. A "(… reacted 👎 …)" note, like any reaction in parentheses, is quiet feedback on the message it names or follows (👎: not that): weigh it, and start no new work for it alone.`,
     outsideRoom.length > 0 && roomPeerRosterSystemPrompt(outsideRoom), sharedNamesNote(roomMembers.filter((member) => member.id !== bot.id), Boolean(integrations.agents)),
     integrations.agents && (CREDENTIAL_PROMPT + botLogins.secretsPrompt(bot.id, vaultReaders.turn(threadId)) + (orchestration && !orchestration.roomHandoffId ? THREADS_PROMPT : "")).trim(),
@@ -9989,7 +10015,8 @@ async function runClaimedGroupMemberTurn(
   const resolvedCoordinationImages = extractContinuationImages(coordinationReminder, usesNativeImageInput), liveRosterBlock = !orchestration?.liveRoster || orchestration.resumed ? "" : `\n\n${orchestration.liveRoster}`;
   const { images: turnImages, videos: turnVideos } = usesNativeImageInput ? await turnMedia([...burstLines, resolvedLatestImages, resolvedContinuationImages, resolvedCoordinationImages], instance.adapter.capabilities) : { images: [], videos: [] };
   const heldReplay = heldReplayFor(group.id, threadId, bot.id, userName, roomContext);
-  const roomTail = `\n\n(Reply to the conversation above as ${bot.name}.)${learnBlock}${heldReplay.block}${resolvedContinuationImages.text ? `\n\n${resolvedContinuationImages.text}` : ""}${resolvedCoordinationImages.text}${liveRosterBlock}${finalTurnBlock(spoken)}`;
+  const replyCue = optionalReply ? optionalReplyRoomTail(bot.name) : `(Reply to the conversation above as ${bot.name}.)`;
+  const roomTail = `\n\n${replyCue}${learnBlock}${heldReplay.block}${resolvedContinuationImages.text ? `\n\n${resolvedContinuationImages.text}` : ""}${resolvedCoordinationImages.text}${liveRosterBlock}${finalTurnBlock(spoken)}`;
   const text = roomContext + roomTail;
 
   const worksInWorkspace = supportsWorkspaceFiles(instance.driverKind);
@@ -10156,6 +10183,9 @@ async function runClaimedGroupMemberTurn(
       finish("stalled");
     });
     onProviderHandshakeStarted?.();
+    if (optionalReply) {
+      optionalReplyGates.set(threadId, { gate: new OptionalReplyGate(), generation: internalGeneration });
+    }
     providerDispatched = true;
     clearHeldReplay(group.id, bot.id, heldReplay.messageIds);
     turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
@@ -10297,8 +10327,13 @@ async function runClaimedGroupMemberTurn(
   }
   if (outcome === "stalled") return false;
   // Fallback only while this invocation still owns the room, or it would clear a newer speaker's state.
+  const silentOptionalSkip = optionalReply && outcome === "settled" && turnCompletedOk && !replyText;
   groupSpeakers.delete(threadId);
-  markGroupThreadUnreadAfterTurn(store, group.id, threadId, activeGroupSpeaker(group.id)?.botId ?? null);
+  if (silentOptionalSkip) {
+    store.patchGroup(group.id, { busyBotId: activeGroupSpeaker(group.id)?.botId ?? null });
+  } else {
+    markGroupThreadUnreadAfterTurn(store, group.id, threadId, activeGroupSpeaker(group.id)?.botId ?? null);
+  }
   if (store.bot(bot.id)?.busy) {
     store.setActivity(bot.id, "idle");
   }
@@ -10323,6 +10358,7 @@ async function runClaimedGroupMemberTurn(
 
   if (
     !orchestration &&
+    !optionalReply &&
     outcome === "settled" &&
     turnCompletedOk &&
     !replyText &&
@@ -10448,6 +10484,9 @@ async function runClaimedGroupMemberTurn(
     return isToolScopeError;
   } finally {
     // Covers every early return that never produces a provider terminal event.
+    if (optionalReplyGates.get(threadId)?.generation === internalGeneration) {
+      optionalReplyGates.delete(threadId);
+    }
     unregisterSetupStall();
     revokeInternalCapabilityGeneration(threadId, internalGeneration);
     settleDirectCoordination(internalGeneration, { ok: roomOutcome === "settled", ...(roomOutcome === "stalled" || setupStallReason !== undefined ? { stalled: true } : {}), ...(orchestration?.result.approvalAsk ? { approvalAsk: orchestration.result.approvalAsk } : {}),
@@ -10705,8 +10744,11 @@ function startGroupTurn(
     responders = last ? [last] : [];
   }
   // Auto's responders are a fallback until the decision model answers; the append and the return stay synchronous.
+  const explicitMentionResponders = roomResponders(text, availableMembers, { kind: "mentions" }, options.mentions);
   const autoRoute = autoCandidate && !goalCoordinator && !pageBots.length && routableMembers.length > 1 &&
-    roomResponders(text, availableMembers, { kind: "mentions" }, options.mentions).length === 0;
+    explicitMentionResponders.length === 0;
+  const openAutonomousRound = !group.dm && channelMode === "chat" && !goalCoordinator && !pageBots.length &&
+    group.defaultResponder.kind === "everyone" && explicitMentionResponders.length === 0 && !replyBot;
 
   if (!responders.length && !goalCoordinator && !autoRoute) {
     const defaultArchivedId = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
@@ -10748,6 +10790,7 @@ function startGroupTurn(
   );
   // Only a person's own chat line; cloudHomeLendingRefusal still proves it is the owner's.
   operation.personStarted = message.role === "user" && !message.via && (!options.trigger || options.trigger.kind === "user" || options.trigger.kind === "owner");
+  if (openAutonomousRound) operation.optionalReply = true;
   if (!goalCoordinator && operation.personStarted) operation.requestMessageId = message.id;
   const routing = autoRoute
     ? decideRoomResponder(decider, roomRoutingInput(group.name, text, routableMembers, historyBeforeSend, userNameFor(group.threadId), options.sender), {

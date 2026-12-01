@@ -259,7 +259,7 @@ describe("scopes", () => {
     expect(clientBotPatchViolation({ mascotBody: "cursor" }, false, true)).toBe("mascotBody");
     expect(clientBotPatchViolation({ unread: false, pinned: true }, false, true)).toBeNull();
     expect(clientBotPatchViolation({ color: "blue", name: "Mine" }, true, true)).toBeNull();
-    expect(clientGroupPatchViolation({ name: "Ops", avatarUrl: "/api/attachments/room.png", unread: false, turnTimeoutMinutes: 30 })).toBeNull();
+    expect(clientGroupPatchViolation({ name: "Ops", avatarUrl: "/api/attachments/room.png", defaultResponder: { kind: "everyone" }, unread: false, turnTimeoutMinutes: 30 })).toBeNull();
     expect(clientGroupPatchViolation({ avatarUrl: null })).toBeNull();
     expect(clientGroupPatchViolation({ cwd: "/tmp" })).toBe("cwd");
     expect(clientGroupPatchViolation({ memberIds: [] })).toBe("memberIds");

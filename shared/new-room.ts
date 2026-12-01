@@ -4,11 +4,11 @@ import type { GroupDefaultResponder } from "./wire.ts";
 export const ROOM_NAME_MAX = 100;
 const NAMED = 3;
 
-/** Who answers a plain message in a room made with these bots: the decision model when it is on, else the first bot. */
-export function newRoomResponder(memberIds: readonly string[], deciderOn: boolean): GroupDefaultResponder {
+/** Who sees and answers a plain message in a new room: multi-bot rooms default to everyone seeing messages and deciding individually whether to reply. */
+export function newRoomResponder(memberIds: readonly string[], _deciderOn: boolean): GroupDefaultResponder {
   const first = memberIds[0];
   if (!first) return { kind: "mentions" };
-  return deciderOn && memberIds.length > 1 ? { kind: "auto", fallbackBotId: first } : { kind: "member", botId: first };
+  return memberIds.length > 1 ? { kind: "everyone" } : { kind: "member", botId: first };
 }
 
 function listed(names: readonly string[]): string {

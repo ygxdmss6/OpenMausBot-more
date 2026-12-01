@@ -22,9 +22,10 @@ describe("a new room's defaults", () => {
     expect(newRoomName(["A\nB", "C"])).toBe("A B & C");
   });
 
-  it("lets the first plain message get an answer without an @mention", () => {
+  it("lets every bot in a multi-bot room see plain messages and decide whether to reply", () => {
+    expect(newRoomResponder([], true)).toEqual({ kind: "mentions" });
     expect(newRoomResponder(["otto"], true)).toEqual({ kind: "member", botId: "otto" });
-    expect(newRoomResponder(["otto", "juniper"], false)).toEqual({ kind: "member", botId: "otto" });
-    expect(newRoomResponder(["otto", "juniper"], true)).toEqual({ kind: "auto", fallbackBotId: "otto" });
+    expect(newRoomResponder(["otto", "juniper"], false)).toEqual({ kind: "everyone" });
+    expect(newRoomResponder(["otto", "juniper"], true)).toEqual({ kind: "everyone" });
   });
 });

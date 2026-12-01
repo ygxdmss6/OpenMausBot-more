@@ -211,6 +211,7 @@ export function normalizeGroupDefaultResponder(
     }
   }
   if (memberIds.length === 0) return { kind: "mentions" };
+  if (memberIds.length > 1) return { kind: "everyone" };
   return { kind: "member", botId: memberIds[0] };
 }
 
