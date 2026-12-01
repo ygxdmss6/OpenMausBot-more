@@ -54,8 +54,9 @@ object MarkdownBlockParser {
             }
 
             // 标题
-            parseHeading(trimmed)?.let { (level, text) ->
-                blocks.add(MarkdownBlock.Heading(makeId(), level, text))
+            val heading = parseHeading(trimmed)
+            if (heading != null) {
+                blocks.add(MarkdownBlock.Heading(makeId(), heading.first, heading.second))
                 i++
                 continue
             }
@@ -89,7 +90,9 @@ object MarkdownBlockParser {
             }
 
             // 列表
-            parseListItem(trimmed)?.let { (ordered, firstText) ->
+            val firstList = parseListItem(trimmed)
+            if (firstList != null) {
+                val (ordered, firstText) = firstList
                 val items = mutableListOf(firstText)
                 i++
                 while (i < lines.size) {
