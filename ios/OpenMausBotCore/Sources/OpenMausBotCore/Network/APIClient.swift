@@ -1,0 +1,589 @@
+import Foundation
+
+public enum OpenMausBotAPIError: LocalizedError, Sendable {
+    case invalidURL
+    case unauthorized(String)
+    case serverError(status: Int, message: String)
+    case network(String)
+    case decoding(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL:
+            return "服务器地址格式无效"
+        case .unauthorized(let message):
+            return message.isEmpty ? "登录状态已失效，请重新配对" : message
+        case .serverError(let status, let message):
+            return message.isEmpty ? "服务端返回错误（HTTP \(status)）" : message
+        case .network(let message):
+            return "网络请求失败：\(message)"
+        case .decoding(let message):
+            return "数据解析失败：\(message)"
+        }
+    }
+}
+
+public struct GroupPatchPayload: Encodable, Sendable {
+    public var name: String?
+    public var description: String?
+    public var bulletin: String?
+    public var avatarUrl: String?
+    public var clearAvatarUrl: Bool
+    public var defaultResponder: GroupDefaultResponder?
+
+    public init(
+        name: String? = nil,
+        description: String? = nil,
+        bulletin: String? = nil,
+        avatarUrl: String? = nil,
+        clearAvatarUrl: Bool = false,
+        defaultResponder: GroupDefaultResponder? = nil
+    ) {
+        self.name = name
+        self.description = description
+        self.bulletin = bulletin
+        self.avatarUrl = avatarUrl
+        self.clearAvatarUrl = clearAvatarUrl
+        self.defaultResponder = defaultResponder
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, description, bulletin, avatarUrl, defaultResponder
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let name { try container.encode(name, forKey: .name) }
+        if let description { try container.encode(description, forKey: .description) }
+        if let bulletin { try container.encode(bulletin, forKey: .bulletin) }
+        if clearAvatarUrl {
+            try container.encodeNil(forKey: .avatarUrl)
+        } else if let avatarUrl {
+            try container.encode(avatarUrl, forKey: .avatarUrl)
+        }
+        if let defaultResponder { try container.encode(defaultResponder, forKey: .defaultResponder) }
+    }
+}
+
+public struct SSEFrameEnvelope: Sendable {
+    public let id: String?
+    public let frame: ServerFrame
+}
+
+/// 纯 Swift 强类型网络层，负责配对、REST 调用、附件二进制上传与 SSE 长连接实时订阅。
+public actor APIClient {
+    private var baseURL: URL
+    private var token: String?
+    private let session: URLSession
+    private let decoder: JSONDecoder
+    private let encoder: JSONEncoder
+
+    public init(baseURL: URL, token: String? = nil, session: URLSession = .shared) {
+        self.baseURL = baseURL
+        self.token = token
+        self.session = session
+        self.decoder = JSONDecoder()
+        self.encoder = JSONEncoder()
+    }
+
+    public func updateCredentials(baseURL: URL, token: String?) {
+        self.baseURL = baseURL
+        self.token = token
+    }
+
+    public func currentBaseURL() -> URL {
+        baseURL
+    }
+
+    public func currentToken() -> String? {
+        token
+    }
+
+    // MARK: - 配对与会话校验
+
+    public func pair(code: String, deviceName: String, attemptId: String = UUID().uuidString) async throws -> PairResponse {
+        struct Body: Encodable {
+            let credential: String
+            let code: String
+            let deviceName: String
+            let pairRequestId: String
+        }
+        let response: PairResponse = try await request(
+            method: "POST",
+            path: "/api/pair",
+            body: Body(credential: code, code: code, deviceName: deviceName, pairRequestId: attemptId),
+            authenticated: false
+        )
+        self.token = response.token
+        return response
+    }
+
+    public func checkSession() async throws -> AuthSessionInfo {
+        try await request(method: "GET", path: "/api/auth/session")
+    }
+
+    public func checkHealth() async -> Bool {
+        guard let url = buildURL(path: "/api/health") else { return false }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 4
+        do {
+            let (_, response) = try await session.data(for: req)
+            return (response as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            return false
+        }
+    }
+
+    /// 依次探测候选端点（局域网 / Tailscale / 公网域名），返回第一个健康可达的地址。
+    public static func selectReachableURL(from candidates: [URL], session: URLSession = .shared) async -> URL? {
+        for candidate in candidates {
+            guard var comps = URLComponents(url: candidate, resolvingAgainstBaseURL: false) else { continue }
+            comps.path = "/api/health"
+            guard let healthURL = comps.url else { continue }
+            var req = URLRequest(url: healthURL)
+            req.timeoutInterval = 3
+            if let (_, res) = try? await session.data(for: req),
+               (res as? HTTPURLResponse)?.statusCode == 200 {
+                return candidate
+            }
+        }
+        return candidates.first
+    }
+
+    // MARK: - 列表与历史消息
+
+    public func fetchBotsAndGroups(messagesLimit: Int = 40, tail: Int = 1) async throws -> BotsResponse {
+        try await request(
+            method: "GET",
+            path: "/api/bots",
+            query: [
+                URLQueryItem(name: "messages", value: "\(messagesLimit)"),
+                URLQueryItem(name: "tail", value: "\(tail)"),
+            ]
+        )
+    }
+
+    public func fetchThreadMessages(threadId: String, before: String? = nil, limit: Int = 40) async throws -> MessagePageResponse {
+        var query = [URLQueryItem(name: "limit", value: "\(limit)")]
+        if let before {
+            query.append(URLQueryItem(name: "before", value: before))
+        }
+        return try await request(
+            method: "GET",
+            path: "/api/threads/\(threadId)/messages",
+            query: query
+        )
+    }
+
+    // MARK: - 发送消息、中断、已读
+
+    public func sendBotMessage(
+        botId: String,
+        threadId: String,
+        text: String,
+        sendId: String,
+        replyToId: String? = nil
+    ) async throws -> SendMessageReceipt {
+        struct Body: Encodable {
+            let text: String
+            let threadId: String
+            let sendId: String
+            let replyToId: String?
+        }
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/messages",
+            body: Body(text: text, threadId: threadId, sendId: sendId, replyToId: replyToId)
+        )
+    }
+
+    public func sendGroupMessage(
+        groupId: String,
+        threadId: String,
+        text: String,
+        sendId: String,
+        replyToId: String? = nil,
+        mentions: [String]? = nil
+    ) async throws -> SendMessageReceipt {
+        struct Body: Encodable {
+            let text: String
+            let threadId: String
+            let sendId: String
+            let mode: String
+            let replyToId: String?
+            let mentions: [String]?
+        }
+        return try await request(
+            method: "POST",
+            path: "/api/groups/\(groupId)/messages",
+            body: Body(text: text, threadId: threadId, sendId: sendId, mode: "chat", replyToId: replyToId, mentions: mentions)
+        )
+    }
+
+    public func interruptBot(botId: String, threadId: String, stopId: String = UUID().uuidString) async throws {
+        struct Body: Encodable { let threadId: String; let stopId: String }
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/interrupt",
+            body: Body(threadId: threadId, stopId: stopId)
+        )
+    }
+
+    public func interruptGroup(groupId: String, threadId: String, stopId: String = UUID().uuidString) async throws {
+        struct Body: Encodable { let threadId: String; let stopId: String }
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/groups/\(groupId)/interrupt",
+            body: Body(threadId: threadId, stopId: stopId)
+        )
+    }
+
+    public func markBotRead(botId: String, threadId: String) async throws {
+        struct Body: Encodable { let threadId: String }
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/read",
+            body: Body(threadId: threadId)
+        )
+    }
+
+    public func markGroupRead(groupId: String, threadId: String) async throws {
+        struct Body: Encodable { let threadId: String }
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/groups/\(groupId)/read",
+            body: Body(threadId: threadId)
+        )
+    }
+
+    // MARK: - 审批卡片、表情回应与群设置
+
+    public func respondToRequest(
+        threadId: String,
+        requestId: String,
+        behavior: String, // "allow" | "deny" | "answer"
+        message: String? = nil,
+        always: Bool = false
+    ) async throws {
+        struct Body: Encodable {
+            let requestId: String
+            let behavior: String
+            let message: String?
+            let always: Bool
+        }
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/threads/\(threadId)/respond",
+            body: Body(requestId: requestId, behavior: behavior, message: message, always: always)
+        )
+    }
+
+    public func toggleReaction(threadId: String, messageId: String, emoji: String, on: Bool? = nil) async throws {
+        struct Body: Encodable { let emoji: String; let on: Bool? }
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/threads/\(threadId)/messages/\(messageId)/reactions",
+            body: Body(emoji: emoji, on: on)
+        )
+    }
+
+    public func patchGroup(groupId: String, patch: GroupPatchPayload) async throws -> WireGroup? {
+        let res: GroupUpdateResponse = try await request(
+            method: "PATCH",
+            path: "/api/groups/\(groupId)",
+            body: patch
+        )
+        return res.group
+    }
+
+    public func createGroup(
+        name: String,
+        memberIds: [String],
+        avatarUrl: String? = nil,
+        defaultResponder: GroupDefaultResponder = .everyone
+    ) async throws -> WireGroup? {
+        struct Setup: Encodable {
+            let bulletin: String
+            let defaultResponder: GroupDefaultResponder
+        }
+        struct Body: Encodable {
+            let name: String
+            let memberIds: [String]
+            let avatarUrl: String?
+            let setup: Setup
+        }
+        let res: GroupUpdateResponse = try await request(
+            method: "POST",
+            path: "/api/groups",
+            body: Body(
+                name: name,
+                memberIds: memberIds,
+                avatarUrl: avatarUrl,
+                setup: Setup(bulletin: "", defaultResponder: defaultResponder)
+            )
+        )
+        return res.group
+    }
+
+    public func switchGroupTask(groupId: String, threadId: String) async throws -> WireGroup? {
+        let res: GroupUpdateResponse = try await request(
+            method: "POST",
+            path: "/api/groups/\(groupId)/tasks/\(threadId)",
+            query: [URLQueryItem(name: "messages", value: "40")]
+        )
+        return res.group
+    }
+
+    @discardableResult
+    public func setGroupHold(groupId: String, botId: String, held: Bool) async throws -> WireGroup? {
+        struct Body: Encodable {
+            let botId: String
+            let held: Bool
+        }
+        let res: GroupUpdateResponse = try await request(
+            method: "POST",
+            path: "/api/groups/\(groupId)/holds",
+            body: Body(botId: botId, held: held)
+        )
+        return res.group
+    }
+
+    // MARK: - 附件上传、带鉴权下载与语音合成
+
+    public func uploadImage(data: Data, mime: String, uploadId: String = UUID().uuidString) async throws -> UploadedAttachment {
+        guard let url = buildURL(path: "/api/attachments", query: [URLQueryItem(name: "uploadId", value: uploadId)]) else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(mime, forHTTPHeaderField: "Content-Type")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = data
+        return try await execute(req)
+    }
+
+    public func uploadFile(data: Data, name: String, mime: String, uploadId: String = UUID().uuidString) async throws -> UploadedAttachment {
+        guard let url = buildURL(
+            path: "/api/files",
+            query: [
+                URLQueryItem(name: "uploadId", value: uploadId),
+                URLQueryItem(name: "name", value: name),
+            ]
+        ) else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(mime, forHTTPHeaderField: "Content-Type")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = data
+        return try await execute(req)
+    }
+
+    public func fetchAuthenticatedData(pathOrURL: String) async throws -> Data {
+        let resolved = UploadedAttachment.httpPath(for: pathOrURL)
+        let targetURL: URL
+        if resolved.lowercased().hasPrefix("http://") || resolved.lowercased().hasPrefix("https://"),
+           let absolute = URL(string: resolved) {
+            targetURL = absolute
+        } else if let built = buildURL(path: resolved.hasPrefix("/") ? resolved : "/\(resolved)") {
+            targetURL = built
+        } else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: targetURL)
+        req.httpMethod = "GET"
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw OpenMausBotAPIError.network("无效响应")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw OpenMausBotAPIError.serverError(status: http.statusCode, message: "资源读取失败")
+        }
+        return data
+    }
+
+    public func speakText(text: String, botId: String? = nil, voiceId: String? = nil) async throws -> Data {
+        struct Body: Encodable {
+            let text: String
+            let botId: String?
+            let voiceId: String?
+        }
+        guard let url = buildURL(path: "/api/tts/speak") else { throw OpenMausBotAPIError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = try encoder.encode(Body(text: text, botId: botId, voiceId: voiceId))
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw OpenMausBotAPIError.serverError(status: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "语音合成不可用")
+        }
+        return data
+    }
+
+    // MARK: - SSE 实时事件流
+
+    public func openEventStream(since cursor: String?) -> AsyncThrowingStream<SSEFrameEnvelope, Error> {
+        let currentBase = self.baseURL
+        let currentToken = self.token
+        let currentSession = self.session
+        let currentDecoder = self.decoder
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var query = [
+                    URLQueryItem(name: "frames", value: "thread"),
+                    URLQueryItem(name: "screens", value: "off"),
+                ]
+                if let cursor, !cursor.isEmpty {
+                    query.append(URLQueryItem(name: "since", value: cursor))
+                }
+                guard var comps = URLComponents(url: currentBase, resolvingAgainstBaseURL: false) else {
+                    continuation.finish(throwing: OpenMausBotAPIError.invalidURL)
+                    return
+                }
+                comps.path = "/api/events"
+                comps.queryItems = query
+                guard let url = comps.url else {
+                    continuation.finish(throwing: OpenMausBotAPIError.invalidURL)
+                    return
+                }
+
+                var req = URLRequest(url: url)
+                req.httpMethod = "GET"
+                req.timeoutInterval = TimeInterval.infinity
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+                if let currentToken {
+                    req.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization")
+                }
+                if let cursor, !cursor.isEmpty {
+                    req.setValue(cursor, forHTTPHeaderField: "Last-Event-ID")
+                }
+
+                do {
+                    let (bytes, response) = try await currentSession.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse else {
+                        continuation.finish(throwing: OpenMausBotAPIError.network("连接未返回有效响应"))
+                        return
+                    }
+                    if http.statusCode == 401 || http.statusCode == 403 {
+                        continuation.finish(throwing: OpenMausBotAPIError.unauthorized("会话已过期或未授权"))
+                        return
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
+                        continuation.finish(throwing: OpenMausBotAPIError.serverError(status: http.statusCode, message: "事件流连接失败"))
+                        return
+                    }
+
+                    var parser = SSELineParser()
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if let event = parser.feedLine(line) {
+                            guard let data = event.data.data(using: .utf8) else { continue }
+                            if let frame = try? currentDecoder.decode(ServerFrame.self, from: data) {
+                                continuation.yield(SSEFrameEnvelope(id: event.id, frame: frame))
+                            }
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if Task.isCancelled {
+                        continuation.finish()
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    // MARK: - 底层 HTTP 执行器
+
+    private struct EmptyResponse: Decodable {}
+    private struct ErrorEnvelope: Decodable { let error: String? }
+
+    private func buildURL(path: String, query: [URLQueryItem] = []) -> URL? {
+        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+        comps.path = path
+        comps.queryItems = query.isEmpty ? nil : query
+        return comps.url
+    }
+
+    private func request<T: Decodable>(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        authenticated: Bool = true
+    ) async throws -> T {
+        guard let url = buildURL(path: path, query: query) else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if authenticated, let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return try await execute(req)
+    }
+
+    private func request<Body: Encodable, T: Decodable>(
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        body: Body,
+        authenticated: Bool = true
+    ) async throws -> T {
+        guard let url = buildURL(path: path, query: query) else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if authenticated, let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        req.httpBody = try encoder.encode(body)
+        return try await execute(req)
+    }
+
+    private func execute<T: Decodable>(_ req: URLRequest) async throws -> T {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw OpenMausBotAPIError.network(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw OpenMausBotAPIError.network("未收到有效的 HTTP 响应")
+        }
+
+        if http.statusCode == 401 || http.statusCode == 403 {
+            let msg = (try? decoder.decode(ErrorEnvelope.self, from: data).error) ?? ""
+            throw OpenMausBotAPIError.unauthorized(msg)
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            let msg = (try? decoder.decode(ErrorEnvelope.self, from: data).error) ?? ""
+            throw OpenMausBotAPIError.serverError(status: http.statusCode, message: msg)
+        }
+
+        if T.self == EmptyResponse.self {
+            return EmptyResponse() as! T
+        }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw OpenMausBotAPIError.decoding(error.localizedDescription)
+        }
+    }
+}

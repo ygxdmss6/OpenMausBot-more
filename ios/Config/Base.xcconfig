@@ -1,0 +1,14 @@
+// OpenMausBot iOS 基础构建配置（可提交至仓库，严禁写入个人 Team ID 或隐私信息）
+// 本机个人签名请复制 Local.xcconfig.example 为 Local.xcconfig 后填写
+
+PRODUCT_NAME = OpenMausBot
+PRODUCT_BUNDLE_IDENTIFIER = dev.openmausbot.ios
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+SWIFT_VERSION = 5.9
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+
+// 可选引入本机私有签名配置（已被 .gitignore 忽略）
+#include? "Local.xcconfig"

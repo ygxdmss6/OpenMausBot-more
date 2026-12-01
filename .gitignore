@@ -43,3 +43,15 @@ deploy/podman/.env
 deploy/podman/.env.*
 !deploy/podman/.env.example
 /.env
+
+# Native iOS app build caches & personal signing config
+ios/Config/Local.xcconfig
+ios/*.xcodeproj/
+ios/*.xcworkspace/
+ios/build/
+ios/DerivedData/
+ios/OpenMausBotCore/.build/
+ios/OpenMausBotCore/.swiftpm/
+*.ipa
+*.mobileprovision
+

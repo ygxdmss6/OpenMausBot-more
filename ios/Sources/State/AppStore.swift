@@ -1,0 +1,724 @@
+import AVFoundation
+import Foundation
+import Observation
+import SwiftUI
+import UIKit
+import OpenMausBotCore
+
+enum ConnectionState: Equatable {
+    case disconnected
+    case connecting
+    case connected
+    case reconnecting(String?)
+}
+
+enum ChatTarget: Hashable, Identifiable {
+    case bot(String)
+    case group(String)
+
+    var id: String {
+        switch self {
+        case .bot(let id): return "bot:\(id)"
+        case .group(let id): return "group:\(id)"
+        }
+    }
+}
+
+@Observable
+@MainActor
+final class AppStore {
+    // MARK: - 持久化偏好与服务器档案
+
+    private let keychain = KeychainStore()
+    private let profilesKey = "omb.ios.profiles.v1"
+    private let activeProfileKey = "omb.ios.activeProfileId.v1"
+    private let appearanceKey = "omb.ios.appearance.v1"
+
+    var profiles: [ServerProfile] = []
+    var activeProfileId: String?
+    var appearance: AppAppearance = .system {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: appearanceKey) }
+    }
+
+    // MARK: - 核心业务状态
+
+    var connectionState: ConnectionState = .disconnected
+    var bots: [WireBot] = []
+    var groups: [WireGroup] = []
+    var sections: [String] = []
+    var messagesByThread: [String: [WireMessage]] = [:]
+    var hasMoreByThread: [String: Bool] = [:]
+    var loadingOlderThreads: Set<String> = []
+    var liveRevision: Int = 0
+
+    // 配对深度链接暂存
+    var pendingInvite: PairingInvite?
+    var bannerError: String?
+
+    // 音频播放状态
+    var speakingMessageId: String?
+
+    private var apiClient: APIClient?
+    private let liveEngine = ConcurrentLiveReplyEngine()
+    private var sseTask: Task<Void, Never>?
+    private var sseCursor: String?
+    private var imageCache = NSCache<NSString, UIImage>()
+    private var inFlightImages: [String: Task<UIImage?, Never>] = [:]
+    private var audioPlayer: AVAudioPlayer?
+
+    var activeProfile: ServerProfile? {
+        profiles.first(where: { $0.id == activeProfileId }) ?? profiles.first
+    }
+
+    var isPaired: Bool {
+        guard let profile = activeProfile else { return false }
+        return keychain.loadToken(for: profile.id) != nil
+    }
+
+    init() {
+        imageCache.countLimit = 120
+        loadPersistedProfiles()
+        if let savedAppearance = UserDefaults.standard.string(forKey: appearanceKey),
+           let parsed = AppAppearance(rawValue: savedAppearance) {
+            appearance = parsed
+        }
+    }
+
+    // MARK: - 启动与生命周期
+
+    func bootstrap() async {
+        guard let profile = activeProfile, let token = keychain.loadToken(for: profile.id) else {
+            connectionState = .disconnected
+            return
+        }
+        await connect(profile: profile, token: token)
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        if let invite = PairingInvite.parse(url.absoluteString) {
+            pendingInvite = invite
+        }
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            if isPaired && sseTask == nil {
+                Task { await reconnectIfNeeded() }
+            }
+        case .background:
+            sseTask?.cancel()
+            sseTask = nil
+        default:
+            break
+        }
+    }
+
+    // MARK: - 配对与切换服务器
+
+    func pair(baseURL: URL, fallbackURLs: [URL] = [], code: String, name: String? = nil) async throws {
+        let candidates = [baseURL] + fallbackURLs
+        let chosen = await APIClient.selectReachableURL(from: candidates) ?? baseURL
+        let client = APIClient(baseURL: chosen)
+        let deviceName = UIDevice.current.name
+        let response = try await client.pair(code: code.trimmingCharacters(in: .whitespacesAndNewlines), deviceName: deviceName)
+
+        let profileName = (name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? name!
+            : (response.serverName ?? chosen.host ?? "OpenMausBot")
+
+        let profile = ServerProfile(
+            name: profileName,
+            baseURL: chosen.absoluteString,
+            fallbackURLs: candidates.map(\.absoluteString).filter { $0 != chosen.absoluteString },
+            deviceId: response.device?.id
+        )
+        try keychain.saveToken(response.token, for: profile.id)
+
+        profiles.removeAll { $0.baseURL.lowercased() == profile.baseURL.lowercased() }
+        profiles.insert(profile, at: 0)
+        activeProfileId = profile.id
+        persistProfiles()
+        pendingInvite = nil
+        Haptics.success()
+
+        await connect(profile: profile, token: response.token)
+    }
+
+    func switchServer(_ profile: ServerProfile) async {
+        guard let token = keychain.loadToken(for: profile.id) else { return }
+        activeProfileId = profile.id
+        persistProfiles()
+        sseCursor = nil
+        liveEngine.reset()
+        messagesByThread.removeAll()
+        await connect(profile: profile, token: token)
+    }
+
+    func signOutCurrentServer() {
+        sseTask?.cancel()
+        sseTask = nil
+        sseCursor = nil
+        if let profile = activeProfile {
+            keychain.deleteToken(for: profile.id)
+            profiles.removeAll { $0.id == profile.id }
+            activeProfileId = profiles.first?.id
+            persistProfiles()
+        }
+        apiClient = nil
+        bots = []
+        groups = []
+        messagesByThread = [:]
+        hasMoreByThread = [:]
+        liveEngine.reset()
+        connectionState = .disconnected
+    }
+
+    func clearImageCache() {
+        imageCache.removeAllObjects()
+    }
+
+    // MARK: - 连接与 SSE 实时同步
+
+    private func connect(profile: ServerProfile, token: String) async {
+        sseTask?.cancel()
+        sseTask = nil
+        connectionState = .connecting
+
+        let candidates = profile.allCandidateURLs
+        let chosen = await APIClient.selectReachableURL(from: candidates) ?? URL(string: profile.baseURL)!
+        let client = APIClient(baseURL: chosen, token: token)
+        self.apiClient = client
+
+        do {
+            try await refreshSnapshot()
+            startEventStreamLoop()
+        } catch let error as OpenMausBotAPIError {
+            if case .unauthorized(let msg) = error {
+                bannerError = msg
+                connectionState = .disconnected
+            } else {
+                bannerError = error.localizedDescription
+                connectionState = .reconnecting(error.localizedDescription)
+                startEventStreamLoop()
+            }
+        } catch {
+            bannerError = error.localizedDescription
+            connectionState = .reconnecting(error.localizedDescription)
+            startEventStreamLoop()
+        }
+    }
+
+    func reconnectIfNeeded() async {
+        guard let profile = activeProfile, let token = keychain.loadToken(for: profile.id) else { return }
+        if apiClient == nil {
+            await connect(profile: profile, token: token)
+        } else {
+            startEventStreamLoop()
+        }
+    }
+
+    func refreshSnapshot() async throws {
+        guard let client = apiClient else { return }
+        let snapshot = try await client.fetchBotsAndGroups(messagesLimit: 40, tail: 1)
+        bots = snapshot.bots.filter { $0.hidden != true }
+        groups = snapshot.groups
+        sections = snapshot.sections ?? []
+        for bot in bots {
+            if let msgs = bot.messages {
+                mergeTranscript(threadId: bot.threadId, incoming: msgs, hasMore: bot.hasMore)
+            }
+        }
+        for group in groups {
+            if let msgs = group.messages {
+                mergeTranscript(threadId: group.threadId, incoming: msgs, hasMore: group.hasMore)
+            }
+        }
+        connectionState = .connected
+        bannerError = nil
+    }
+
+    private func startEventStreamLoop() {
+        sseTask?.cancel()
+        sseTask = Task { [weak self] in
+            var backoffNs: UInt64 = 1_000_000_000
+            while !Task.isCancelled {
+                guard let self, let client = self.apiClient else { return }
+                do {
+                    let stream = await client.openEventStream(since: self.sseCursor)
+                    for try await envelope in stream {
+                        if Task.isCancelled { break }
+                        backoffNs = 1_000_000_000
+                        if let id = envelope.id, !id.isEmpty {
+                            self.sseCursor = id
+                        }
+                        await self.handleFrame(envelope.frame)
+                    }
+                    if !Task.isCancelled {
+                        self.connectionState = .reconnecting("连接中断，正在重连…")
+                        try? await Task.sleep(nanoseconds: backoffNs)
+                        backoffNs = min(backoffNs * 2, 12_000_000_000)
+                    }
+                } catch let error as OpenMausBotAPIError {
+                    if case .unauthorized(let msg) = error {
+                        self.bannerError = msg
+                        self.connectionState = .disconnected
+                        return
+                    }
+                    self.connectionState = .reconnecting(error.localizedDescription)
+                    try? await Task.sleep(nanoseconds: backoffNs)
+                    backoffNs = min(backoffNs * 2, 12_000_000_000)
+                } catch {
+                    if Task.isCancelled { break }
+                    self.connectionState = .reconnecting("网络波动，重连中…")
+                    try? await Task.sleep(nanoseconds: backoffNs)
+                    backoffNs = min(backoffNs * 2, 12_000_000_000)
+                }
+            }
+        }
+    }
+
+    private func handleFrame(_ frame: ServerFrame) async {
+        switch frame {
+        case .hello(let cursor, let resumed):
+            if !cursor.isEmpty { sseCursor = cursor }
+            connectionState = .connected
+            bannerError = nil
+            if !resumed {
+                liveEngine.markStreamGap()
+                liveRevision += 1
+                try? await refreshSnapshot()
+            }
+
+        case .message(let threadId, let message):
+            liveEngine.noteSavedMessage(threadId: threadId, message: message)
+            appendOrReplaceMessage(threadId: threadId, message: message)
+            liveRevision += 1
+
+        case .messagePatch(let threadId, let message):
+            appendOrReplaceMessage(threadId: threadId, message: message)
+
+        case .bot(let updated):
+            if updated.hidden == true {
+                bots.removeAll { $0.id == updated.id }
+                return
+            }
+            if let idx = bots.firstIndex(where: { $0.id == updated.id }) {
+                bots[idx] = updated
+            } else {
+                bots.insert(updated, at: 0)
+            }
+            if let msgs = updated.messages {
+                mergeTranscript(threadId: updated.threadId, incoming: msgs, hasMore: updated.hasMore)
+            }
+
+        case .botDeleted(let botId):
+            bots.removeAll { $0.id == botId }
+
+        case .group(let updated):
+            if let idx = groups.firstIndex(where: { $0.id == updated.id }) {
+                groups[idx] = updated
+            } else {
+                groups.insert(updated, at: 0)
+            }
+            if let msgs = updated.messages {
+                mergeTranscript(threadId: updated.threadId, incoming: msgs, hasMore: updated.hasMore)
+            }
+
+        case .groupDeleted(let groupId):
+            groups.removeAll { $0.id == groupId }
+
+        case .sections(let nextSections):
+            sections = nextSections
+
+        case .botsOrder(let ids):
+            let order = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+            bots.sort { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
+
+        case .groupsOrder(let ids):
+            let order = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+            groups.sort { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
+
+        case .runtime(let event):
+            liveEngine.apply(event)
+            liveRevision += 1
+
+        case .unknown:
+            break
+        }
+    }
+
+    // MARK: - 聊天读写、并发流式视图与分页
+
+    func displayedMessages(for target: ChatTarget) -> [WireMessage] {
+        _ = liveRevision
+        let threadId: String
+        let speakerResolver: (String?) -> MessageSpeaker?
+        switch target {
+        case .bot(let botId):
+            guard let bot = bots.first(where: { $0.id == botId }) else { return [] }
+            threadId = bot.threadId
+            speakerResolver = { _ in MessageSpeaker(botId: bot.id, name: bot.name, color: bot.color.rawValue) }
+        case .group(let groupId):
+            guard let group = groups.first(where: { $0.id == groupId }) else { return [] }
+            threadId = group.threadId
+            let memberMap = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
+            speakerResolver = { botId in
+                let id = botId ?? group.busyBotId
+                guard let id, let member = memberMap[id] else { return nil }
+                return MessageSpeaker(botId: member.id, name: member.name, color: member.color.rawValue)
+            }
+        }
+        let saved = messagesByThread[threadId] ?? []
+        let live = liveEngine.liveMessages(for: threadId, transcript: saved, speakerResolver: speakerResolver)
+        return saved + live
+    }
+
+    func ensureThreadLoaded(threadId: String) async {
+        guard let client = apiClient else { return }
+        if (messagesByThread[threadId]?.isEmpty ?? true) {
+            if let page = try? await client.fetchThreadMessages(threadId: threadId, limit: 40) {
+                mergeTranscript(threadId: threadId, incoming: page.messages, hasMore: page.hasMore)
+            }
+        }
+    }
+
+    func loadOlderMessages(threadId: String) async {
+        guard let client = apiClient,
+              hasMoreByThread[threadId] == true,
+              !loadingOlderThreads.contains(threadId),
+              let oldestId = messagesByThread[threadId]?.first?.id else {
+            return
+        }
+        loadingOlderThreads.insert(threadId)
+        defer { loadingOlderThreads.remove(threadId) }
+        do {
+            let page = try await client.fetchThreadMessages(threadId: threadId, before: oldestId, limit: 40)
+            let existing = messagesByThread[threadId] ?? []
+            let existingIds = Set(existing.map(\.id))
+            let prepended = page.messages.filter { !existingIds.contains($0.id) }
+            messagesByThread[threadId] = prepended + existing
+            hasMoreByThread[threadId] = page.hasMore ?? false
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    func sendMessage(
+        to target: ChatTarget,
+        text: String,
+        attachments: [ParsedInlineAttachment] = [],
+        replyToId: String? = nil,
+        mentions: [String]? = nil
+    ) async {
+        guard let client = apiClient else { return }
+        let fullText = AttachmentMarkup.compose(text: text, attachments: attachments)
+        guard !fullText.isEmpty else { return }
+
+        let sendId = UUID().uuidString
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        Haptics.light()
+
+        switch target {
+        case .bot(let botId):
+            guard let bot = bots.first(where: { $0.id == botId }) else { return }
+            let threadId = bot.threadId
+            let optimistic = WireMessage(
+                id: "optimistic-\(sendId)",
+                role: "user",
+                kind: "text",
+                text: fullText,
+                at: nowMs,
+                replyToId: replyToId,
+                sendId: sendId
+            )
+            appendOrReplaceMessage(threadId: threadId, message: optimistic)
+            do {
+                let receipt = try await client.sendBotMessage(botId: botId, threadId: threadId, text: fullText, sendId: sendId, replyToId: replyToId)
+                if let confirmed = receipt.message {
+                    appendOrReplaceMessage(threadId: threadId, message: confirmed)
+                }
+            } catch {
+                removeMessage(threadId: threadId, id: optimistic.id)
+                bannerError = error.localizedDescription
+                Haptics.warning()
+            }
+
+        case .group(let groupId):
+            guard let group = groups.first(where: { $0.id == groupId }) else { return }
+            let threadId = group.threadId
+            let optimistic = WireMessage(
+                id: "optimistic-\(sendId)",
+                role: "user",
+                kind: "text",
+                text: fullText,
+                at: nowMs,
+                replyToId: replyToId,
+                sendId: sendId
+            )
+            appendOrReplaceMessage(threadId: threadId, message: optimistic)
+            do {
+                let receipt = try await client.sendGroupMessage(
+                    groupId: groupId,
+                    threadId: threadId,
+                    text: fullText,
+                    sendId: sendId,
+                    replyToId: replyToId,
+                    mentions: mentions?.isEmpty == false ? mentions : nil
+                )
+                if let confirmed = receipt.message {
+                    appendOrReplaceMessage(threadId: threadId, message: confirmed)
+                }
+            } catch {
+                removeMessage(threadId: threadId, id: optimistic.id)
+                bannerError = error.localizedDescription
+                Haptics.warning()
+            }
+        }
+    }
+
+    func stopWorking(for target: ChatTarget) async {
+        guard let client = apiClient else { return }
+        Haptics.medium()
+        do {
+            switch target {
+            case .bot(let botId):
+                guard let bot = bots.first(where: { $0.id == botId }) else { return }
+                liveEngine.stop(threadId: bot.threadId)
+                liveRevision += 1
+                try await client.interruptBot(botId: botId, threadId: bot.threadId)
+            case .group(let groupId):
+                guard let group = groups.first(where: { $0.id == groupId }) else { return }
+                liveEngine.stop(threadId: group.threadId)
+                liveRevision += 1
+                try await client.interruptGroup(groupId: groupId, threadId: group.threadId)
+            }
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    func markRead(for target: ChatTarget) async {
+        guard let client = apiClient else { return }
+        switch target {
+        case .bot(let botId):
+            guard let bot = bots.first(where: { $0.id == botId }), bot.unread else { return }
+            try? await client.markBotRead(botId: botId, threadId: bot.threadId)
+        case .group(let groupId):
+            guard let group = groups.first(where: { $0.id == groupId }), group.unread else { return }
+            try? await client.markGroupRead(groupId: groupId, threadId: group.threadId)
+        }
+    }
+
+    func respondToCard(threadId: String, requestId: String, behavior: String, message: String? = nil, always: Bool = false) async {
+        guard let client = apiClient else { return }
+        Haptics.medium()
+        do {
+            try await client.respondToRequest(threadId: threadId, requestId: requestId, behavior: behavior, message: message, always: always)
+            Haptics.success()
+        } catch {
+            bannerError = error.localizedDescription
+            Haptics.warning()
+        }
+    }
+
+    func toggleReaction(threadId: String, messageId: String, emoji: String) async {
+        guard let client = apiClient else { return }
+        Haptics.light()
+        do {
+            try await client.toggleReaction(threadId: threadId, messageId: messageId, emoji: emoji)
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    // MARK: - 群设置、头像上传与建群
+
+    func uploadImageData(_ data: Data, mime: String = "image/jpeg") async throws -> UploadedAttachment {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.uploadImage(data: data, mime: mime)
+    }
+
+    func updateGroup(groupId: String, patch: GroupPatchPayload) async throws {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        if let updated = try await client.patchGroup(groupId: groupId, patch: patch) {
+            if let idx = groups.firstIndex(where: { $0.id == updated.id }) {
+                groups[idx] = updated
+            }
+        }
+        Haptics.success()
+    }
+
+    func createGroup(name: String, memberIds: [String], avatarUrl: String?, defaultResponder: GroupDefaultResponder) async throws -> WireGroup? {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let created = try await client.createGroup(name: name, memberIds: memberIds, avatarUrl: avatarUrl, defaultResponder: defaultResponder)
+        if let created, !groups.contains(where: { $0.id == created.id }) {
+            groups.insert(created, at: 0)
+        }
+        Haptics.success()
+        return created
+    }
+
+    func switchGroupTask(groupId: String, threadId: String) async {
+        guard let client = apiClient else { return }
+        do {
+            if let updated = try await client.switchGroupTask(groupId: groupId, threadId: threadId) {
+                if let idx = groups.firstIndex(where: { $0.id == updated.id }) {
+                    groups[idx] = updated
+                }
+                if let msgs = updated.messages {
+                    mergeTranscript(threadId: updated.threadId, incoming: msgs, hasMore: updated.hasMore)
+                }
+            }
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    func setGroupHold(groupId: String, botId: String, held: Bool) async {
+        guard let client = apiClient else { return }
+        do {
+            if let updated = try await client.setGroupHold(groupId: groupId, botId: botId, held: held),
+               let idx = groups.firstIndex(where: { $0.id == updated.id }) {
+                groups[idx] = updated
+            }
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    // MARK: - 带鉴权图片缓存与语音朗读
+
+    func loadImage(path: String) async -> UIImage? {
+        if let cached = imageCache.object(forKey: path as NSString) {
+            return cached
+        }
+        if let existingTask = inFlightImages[path] {
+            return await existingTask.value
+        }
+        guard let client = apiClient else { return nil }
+        let task = Task<UIImage?, Never> {
+            defer { Task { @MainActor in self.inFlightImages.removeValue(forKey: path) } }
+            guard let data = try? await client.fetchAuthenticatedData(pathOrURL: path),
+                  let image = UIImage(data: data) else {
+                return nil
+            }
+            await MainActor.run {
+                self.imageCache.setObject(image, forKey: path as NSString)
+            }
+            return image
+        }
+        inFlightImages[path] = task
+        return await task.value
+    }
+
+    func toggleSpeak(messageId: String, text: String, botId: String? = nil, voiceId: String? = nil) async {
+        if speakingMessageId == messageId {
+            audioPlayer?.stop()
+            audioPlayer = nil
+            speakingMessageId = nil
+            return
+        }
+        guard let client = apiClient else { return }
+        speakingMessageId = messageId
+        do {
+            let data = try await client.speakText(text: text, botId: botId, voiceId: voiceId)
+            try playAudioData(data, tag: messageId)
+        } catch {
+            speakingMessageId = nil
+            bannerError = "语音朗读暂不可用：\(error.localizedDescription)"
+        }
+    }
+
+    func playAttachmentAudio(path: String, messageId: String) async {
+        if speakingMessageId == messageId {
+            audioPlayer?.stop()
+            audioPlayer = nil
+            speakingMessageId = nil
+            return
+        }
+        guard let client = apiClient else { return }
+        speakingMessageId = messageId
+        do {
+            let data = try await client.fetchAuthenticatedData(pathOrURL: path)
+            try playAudioData(data, tag: messageId)
+        } catch {
+            speakingMessageId = nil
+            bannerError = "语音播放失败"
+        }
+    }
+
+    private func playAudioData(_ data: Data, tag: String) throws {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio)
+        try? session.setActive(true)
+        let player = try AVAudioPlayer(data: data)
+        audioPlayer = player
+        player.play()
+        let duration = player.duration
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((duration + 0.25) * 1_000_000_000))
+            await MainActor.run {
+                if self?.speakingMessageId == tag && self?.audioPlayer?.isPlaying != true {
+                    self?.speakingMessageId = nil
+                }
+            }
+        }
+    }
+
+    // MARK: - 内部消息列表合并辅助
+
+    private func mergeTranscript(threadId: String, incoming: [WireMessage], hasMore: Bool?) {
+        let existing = messagesByThread[threadId] ?? []
+        if !existing.isEmpty,
+           !incoming.isEmpty,
+           let firstIncomingId = incoming.first?.id,
+           let overlapIdx = existing.firstIndex(where: { $0.id == firstIncomingId }),
+           overlapIdx > 0 {
+            // 保留用户此前上拉加载的更早历史，再用最新尾部刷新重叠段
+            let olderPrefix = Array(existing[..<overlapIdx])
+            let incomingIds = Set(incoming.map(\.id))
+            let dedupedPrefix = olderPrefix.filter { !incomingIds.contains($0.id) }
+            messagesByThread[threadId] = dedupedPrefix + incoming
+        } else {
+            messagesByThread[threadId] = incoming
+            if let hasMore {
+                hasMoreByThread[threadId] = hasMore
+            }
+        }
+    }
+
+    private func appendOrReplaceMessage(threadId: String, message: WireMessage) {
+        var list = messagesByThread[threadId] ?? []
+        if let idx = list.firstIndex(where: { $0.id == message.id }) {
+            list[idx] = message
+        } else if let sendId = message.sendId,
+                  let optIdx = list.firstIndex(where: { $0.id == "optimistic-\(sendId)" || ($0.isOptimistic && $0.sendId == sendId) }) {
+            list[optIdx] = message
+        } else {
+            list.append(message)
+        }
+        messagesByThread[threadId] = list
+    }
+
+    private func removeMessage(threadId: String, id: String) {
+        messagesByThread[threadId]?.removeAll { $0.id == id }
+    }
+
+    // MARK: - 本地服务器配置持久化
+
+    private func loadPersistedProfiles() {
+        if let data = UserDefaults.standard.data(forKey: profilesKey),
+           let decoded = try? JSONDecoder().decode([ServerProfile].self, from: data) {
+            profiles = decoded
+        }
+        activeProfileId = UserDefaults.standard.string(forKey: activeProfileKey) ?? profiles.first?.id
+    }
+
+    private func persistProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: profilesKey)
+        }
+        UserDefaults.standard.set(activeProfileId, forKey: activeProfileKey)
+    }
+}

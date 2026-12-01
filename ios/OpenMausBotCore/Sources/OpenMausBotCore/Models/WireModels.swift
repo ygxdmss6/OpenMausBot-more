@@ -1,0 +1,743 @@
+import Foundation
+
+// MARK: - 颜色与基础枚举
+
+public enum MausColor: String, Codable, Sendable, CaseIterable {
+    case green, blue, red, orange, purple, cyan, pink, yellow, teal, coral, silver, chrome
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = MausColor(rawValue: raw) ?? .unknown
+    }
+}
+
+public enum BotActivity: String, Codable, Sendable {
+    case working
+    case waitingOnYou = "waiting-on-you"
+    case idle
+    case noSignal = "no-signal"
+    case dead
+    case parkedComputer = "parked.computer"
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = BotActivity(rawValue: raw) ?? .unknown
+    }
+}
+
+public struct ModelSelection: Codable, Sendable, Equatable {
+    public let instanceId: String
+    public let model: String
+    public let effort: String?
+    public let variant: String?
+
+    public init(instanceId: String, model: String, effort: String? = nil, variant: String? = nil) {
+        self.instanceId = instanceId
+        self.model = model
+        self.effort = effort
+        self.variant = variant
+    }
+}
+
+// MARK: - Bot 与单聊任务
+
+public struct WireTask: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { threadId }
+    public let threadId: String
+    public let title: String
+    public let createdAt: Double?
+    public let updatedAt: Double?
+    public let unread: Bool?
+    public let pinned: Bool?
+    public let busy: Bool?
+    public let activity: BotActivity?
+    public let pinnedMessageId: String?
+    public let archivedAt: Double?
+    public let turnStartedAt: Double?
+
+    public init(
+        threadId: String,
+        title: String,
+        createdAt: Double? = nil,
+        updatedAt: Double? = nil,
+        unread: Bool? = nil,
+        pinned: Bool? = nil,
+        busy: Bool? = nil,
+        activity: BotActivity? = nil,
+        pinnedMessageId: String? = nil,
+        archivedAt: Double? = nil,
+        turnStartedAt: Double? = nil
+    ) {
+        self.threadId = threadId
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.unread = unread
+        self.pinned = pinned
+        self.busy = busy
+        self.activity = activity
+        self.pinnedMessageId = pinnedMessageId
+        self.archivedAt = archivedAt
+        self.turnStartedAt = turnStartedAt
+    }
+}
+
+public struct WireBot: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let threadId: String
+    public let mainThreadId: String?
+    public let name: String
+    public let title: String?
+    public let description: String?
+    public let color: MausColor
+    public let mascotExpression: String?
+    public let mascotBody: String?
+    public let mascotBodyColor: String?
+    public let mascotFaceColor: String?
+    public let avatarUrl: String?
+    public let unread: Bool
+    public let busy: Bool?
+    public let activity: BotActivity?
+    public let waitingForTeammates: Bool?
+    public let pinned: Bool?
+    public let hidden: Bool?
+    public let section: String?
+    public let voice: String?
+    public let modelSelection: ModelSelection?
+    public let tasks: [WireTask]?
+    public let messages: [WireMessage]?
+    public let hasMore: Bool?
+
+    public var isWorking: Bool {
+        busy == true || activity == .working || tasks?.contains(where: { $0.busy == true }) == true
+    }
+
+    public init(
+        id: String,
+        threadId: String,
+        mainThreadId: String? = nil,
+        name: String,
+        title: String? = nil,
+        description: String? = nil,
+        color: MausColor = .green,
+        mascotExpression: String? = nil,
+        mascotBody: String? = nil,
+        mascotBodyColor: String? = nil,
+        mascotFaceColor: String? = nil,
+        avatarUrl: String? = nil,
+        unread: Bool = false,
+        busy: Bool? = nil,
+        activity: BotActivity? = nil,
+        waitingForTeammates: Bool? = nil,
+        pinned: Bool? = nil,
+        hidden: Bool? = nil,
+        section: String? = nil,
+        voice: String? = nil,
+        modelSelection: ModelSelection? = nil,
+        tasks: [WireTask]? = nil,
+        messages: [WireMessage]? = nil,
+        hasMore: Bool? = nil
+    ) {
+        self.id = id
+        self.threadId = threadId
+        self.mainThreadId = mainThreadId
+        self.name = name
+        self.title = title
+        self.description = description
+        self.color = color
+        self.mascotExpression = mascotExpression
+        self.mascotBody = mascotBody
+        self.mascotBodyColor = mascotBodyColor
+        self.mascotFaceColor = mascotFaceColor
+        self.avatarUrl = avatarUrl
+        self.unread = unread
+        self.busy = busy
+        self.activity = activity
+        self.waitingForTeammates = waitingForTeammates
+        self.pinned = pinned
+        self.hidden = hidden
+        self.section = section
+        self.voice = voice
+        self.modelSelection = modelSelection
+        self.tasks = tasks
+        self.messages = messages
+        self.hasMore = hasMore
+    }
+}
+
+// MARK: - 群聊与并发状态
+
+public struct GroupDefaultResponder: Codable, Sendable, Equatable {
+    public let kind: String
+    public let botId: String?
+    public let fallbackBotId: String?
+
+    public static let everyone = GroupDefaultResponder(kind: "everyone", botId: nil, fallbackBotId: nil)
+    public static let mentions = GroupDefaultResponder(kind: "mentions", botId: nil, fallbackBotId: nil)
+    public static func member(_ botId: String) -> GroupDefaultResponder {
+        GroupDefaultResponder(kind: "member", botId: botId, fallbackBotId: nil)
+    }
+
+    public init(kind: String, botId: String? = nil, fallbackBotId: String? = nil) {
+        self.kind = kind
+        self.botId = botId
+        self.fallbackBotId = fallbackBotId
+    }
+}
+
+public struct RoomHold: Codable, Sendable, Equatable {
+    public let at: Double
+    public let noted: Bool?
+}
+
+public struct RoomQueueEntry: Codable, Sendable, Equatable {
+    public let botId: String
+    public let threadId: String
+    public let state: String
+    public let position: Int
+    public let of: Int
+    public let waitingForBotId: String?
+}
+
+public struct GroupTask: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { threadId }
+    public let threadId: String
+    public let title: String
+    public let createdAt: Double?
+    public let updatedAt: Double?
+    public let unread: Bool?
+    public let pinned: Bool?
+    public let working: Bool?
+    public let busyBotId: String?
+    public let busyBotIds: [String]?
+    public let archivedAt: Double?
+
+    public init(
+        threadId: String,
+        title: String,
+        createdAt: Double? = nil,
+        updatedAt: Double? = nil,
+        unread: Bool? = nil,
+        pinned: Bool? = nil,
+        working: Bool? = nil,
+        busyBotId: String? = nil,
+        busyBotIds: [String]? = nil,
+        archivedAt: Double? = nil
+    ) {
+        self.threadId = threadId
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.unread = unread
+        self.pinned = pinned
+        self.working = working
+        self.busyBotId = busyBotId
+        self.busyBotIds = busyBotIds
+        self.archivedAt = archivedAt
+    }
+}
+
+public struct WireGroup: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let threadId: String
+    public let name: String
+    public let memberIds: [String]
+    public let defaultResponder: GroupDefaultResponder
+    public let bulletin: String?
+    public let description: String?
+    public let avatarUrl: String?
+    public let unread: Bool
+    public let createdAt: Double?
+    public let dm: Bool?
+    public let busyBotId: String?
+    public let busyBotIds: [String]?
+    public let turnStartedAt: Double?
+    public let working: Bool?
+    public let pinnedMessageId: String?
+    public let section: String?
+    public let holds: [String: RoomHold]?
+    public let queue: [RoomQueueEntry]?
+    public let tasks: [GroupTask]?
+    public let messages: [WireMessage]?
+    public let hasMore: Bool?
+
+    /// 当前活跃话题中全部并发工作的成员 ID（去重保序）
+    public var activeThreadSpeakerIds: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        func add(_ id: String?) {
+            guard let id, !id.isEmpty, !seen.contains(id) else { return }
+            seen.insert(id)
+            result.append(id)
+        }
+        if let task = tasks?.first(where: { $0.threadId == threadId }) {
+            task.busyBotIds?.forEach(add)
+            add(task.busyBotId)
+            if !result.isEmpty { return result }
+        }
+        busyBotIds?.forEach(add)
+        add(busyBotId)
+        return result
+    }
+
+    public var isCurrentlyWorking: Bool {
+        if let task = tasks?.first(where: { $0.threadId == threadId }),
+           task.working != nil || task.busyBotId != nil || task.busyBotIds != nil {
+            return task.working == true || task.busyBotId != nil || !(task.busyBotIds?.isEmpty ?? true)
+        }
+        return working == true || busyBotId != nil || !(busyBotIds?.isEmpty ?? true)
+    }
+
+    public init(
+        id: String,
+        threadId: String,
+        name: String,
+        memberIds: [String],
+        defaultResponder: GroupDefaultResponder = .everyone,
+        bulletin: String? = "",
+        description: String? = nil,
+        avatarUrl: String? = nil,
+        unread: Bool = false,
+        createdAt: Double? = nil,
+        dm: Bool? = nil,
+        busyBotId: String? = nil,
+        busyBotIds: [String]? = nil,
+        turnStartedAt: Double? = nil,
+        working: Bool? = nil,
+        pinnedMessageId: String? = nil,
+        section: String? = nil,
+        holds: [String: RoomHold]? = nil,
+        queue: [RoomQueueEntry]? = nil,
+        tasks: [GroupTask]? = nil,
+        messages: [WireMessage]? = nil,
+        hasMore: Bool? = nil
+    ) {
+        self.id = id
+        self.threadId = threadId
+        self.name = name
+        self.memberIds = memberIds
+        self.defaultResponder = defaultResponder
+        self.bulletin = bulletin
+        self.description = description
+        self.avatarUrl = avatarUrl
+        self.unread = unread
+        self.createdAt = createdAt
+        self.dm = dm
+        self.busyBotId = busyBotId
+        self.busyBotIds = busyBotIds
+        self.turnStartedAt = turnStartedAt
+        self.working = working
+        self.pinnedMessageId = pinnedMessageId
+        self.section = section
+        self.holds = holds
+        self.queue = queue
+        self.tasks = tasks
+        self.messages = messages
+        self.hasMore = hasMore
+    }
+}
+
+// MARK: - 消息、附件、工具与审批卡片
+
+public struct MessageSpeaker: Codable, Sendable, Equatable {
+    public let botId: String
+    public let name: String
+    public let color: String
+
+    public init(botId: String, name: String, color: String) {
+        self.botId = botId
+        self.name = name
+        self.color = color
+    }
+}
+
+public struct MessageReaction: Codable, Sendable, Equatable {
+    public let emoji: String
+    public let by: String
+    public let name: String?
+    public let at: Double?
+
+    public init(emoji: String, by: String, name: String? = nil, at: Double? = nil) {
+        self.emoji = emoji
+        self.by = by
+        self.name = name
+        self.at = at
+    }
+}
+
+public struct WireAttachment: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(kind):\(path)" }
+    public let kind: String
+    public let path: String
+    public let mime: String
+    public let name: String?
+    public let durationMs: Double?
+    public let text: String?
+
+    public init(kind: String, path: String, mime: String, name: String? = nil, durationMs: Double? = nil, text: String? = nil) {
+        self.kind = kind
+        self.path = path
+        self.mime = mime
+        self.name = name
+        self.durationMs = durationMs
+        self.text = text
+    }
+}
+
+public struct WireTool: Codable, Sendable, Equatable {
+    public let name: String
+    public let label: String?
+    public let spoken: String?
+    public let summary: String?
+    public let input: String?
+    public let output: String?
+    public let ok: Bool?
+    public let itemId: String?
+
+    public var displayTitle: String {
+        if let spoken, !spoken.isEmpty { return spoken }
+        if let label, !label.isEmpty { return label }
+        return name
+    }
+
+    public init(
+        name: String,
+        label: String? = nil,
+        spoken: String? = nil,
+        summary: String? = nil,
+        input: String? = nil,
+        output: String? = nil,
+        ok: Bool? = nil,
+        itemId: String? = nil
+    ) {
+        self.name = name
+        self.label = label
+        self.spoken = spoken
+        self.summary = summary
+        self.input = input
+        self.output = output
+        self.ok = ok
+        self.itemId = itemId
+    }
+}
+
+public struct OptionCardData: Codable, Sendable, Equatable {
+    public let title: String
+    public let subtitle: String
+    public let options: [String]
+    public let requestType: String?
+    public let answered: String?
+    public let answeredText: String?
+    public let dismissed: Bool?
+    public let requestId: String?
+    public let tool: String?
+    public let held: String?
+    public let expired: Bool?
+    public let stopped: Bool?
+    public let allowSession: Bool?
+    public let fixedOptions: Bool?
+
+    public var isPending: Bool {
+        answered == nil && dismissed != true && expired != true && stopped != true
+    }
+
+    public var isPermission: Bool {
+        requestType == "permission" || (requestId != nil && tool != nil && requestType != "question")
+    }
+
+    public init(
+        title: String,
+        subtitle: String,
+        options: [String],
+        requestType: String? = nil,
+        answered: String? = nil,
+        answeredText: String? = nil,
+        dismissed: Bool? = nil,
+        requestId: String? = nil,
+        tool: String? = nil,
+        held: String? = nil,
+        expired: Bool? = nil,
+        stopped: Bool? = nil,
+        allowSession: Bool? = nil,
+        fixedOptions: Bool? = nil
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.options = options
+        self.requestType = requestType
+        self.answered = answered
+        self.answeredText = answeredText
+        self.dismissed = dismissed
+        self.requestId = requestId
+        self.tool = tool
+        self.held = held
+        self.expired = expired
+        self.stopped = stopped
+        self.allowSession = allowSession
+        self.fixedOptions = fixedOptions
+    }
+}
+
+public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let role: String
+    public let kind: String
+    public let text: String?
+    public let at: Double
+    public let replyToId: String?
+    public let sendId: String?
+    public let turnId: String?
+    public let itemId: String?
+    public let from: MessageSpeaker?
+    public let attachments: [WireAttachment]?
+    public let tool: WireTool?
+    public let card: OptionCardData?
+    public let reactions: [MessageReaction]?
+    public let reaction: String?
+    public let steered: Bool?
+    public let queued: Bool?
+    public let png: String?
+    public let mime: String?
+
+    public var isUser: Bool { role == "user" }
+    public var isLivePlaceholder: Bool { id.hasPrefix("live:") }
+    public var isOptimistic: Bool { id.hasPrefix("optimistic-") }
+
+    public init(
+        id: String,
+        role: String,
+        kind: String,
+        text: String? = nil,
+        at: Double,
+        replyToId: String? = nil,
+        sendId: String? = nil,
+        turnId: String? = nil,
+        itemId: String? = nil,
+        from: MessageSpeaker? = nil,
+        attachments: [WireAttachment]? = nil,
+        tool: WireTool? = nil,
+        card: OptionCardData? = nil,
+        reactions: [MessageReaction]? = nil,
+        reaction: String? = nil,
+        steered: Bool? = nil,
+        queued: Bool? = nil,
+        png: String? = nil,
+        mime: String? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.kind = kind
+        self.text = text
+        self.at = at
+        self.replyToId = replyToId
+        self.sendId = sendId
+        self.turnId = turnId
+        self.itemId = itemId
+        self.from = from
+        self.attachments = attachments
+        self.tool = tool
+        self.card = card
+        self.reactions = reactions
+        self.reaction = reaction
+        self.steered = steered
+        self.queued = queued
+        self.png = png
+        self.mime = mime
+    }
+}
+
+// MARK: - API 响应结构
+
+public struct BotsResponse: Codable, Sendable {
+    public let bots: [WireBot]
+    public let groups: [WireGroup]
+    public let sections: [String]?
+}
+
+public struct MessagePageResponse: Codable, Sendable {
+    public let messages: [WireMessage]
+    public let hasMore: Bool?
+    public let activeLeafId: String?
+}
+
+public struct PairDeviceInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+}
+
+public struct PairResponse: Codable, Sendable, Equatable {
+    public let token: String
+    public let device: PairDeviceInfo?
+    public let serverName: String?
+}
+
+public struct AuthSessionInfo: Codable, Sendable, Equatable {
+    public let id: String?
+    public let label: String?
+    public let kind: String?
+    public let scopes: [String]?
+}
+
+public struct UploadedAttachment: Codable, Sendable, Equatable {
+    public let path: String
+    public let url: String?
+    public let mime: String?
+    public let bytes: Int?
+    public let size: Int?
+    public let name: String?
+
+    /// 供 HTTP 读取与群头像 `avatarUrl` 使用的标准化服务端路径（`/api/attachments/<filename>`）。
+    public var attachmentURLPath: String {
+        if let url, !url.isEmpty { return url }
+        return Self.httpPath(for: path)
+    }
+
+    public static func httpPath(for rawPath: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") || trimmed.hasPrefix("/api/") {
+            return trimmed
+        }
+        let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
+        let filename = normalized.split(separator: "/").last.map(String.init) ?? normalized
+        return "/api/attachments/\(filename)"
+    }
+}
+
+public struct SendMessageReceipt: Codable, Sendable {
+    public let ok: Bool?
+    public let queued: Bool?
+    public let threadId: String?
+    public let message: WireMessage?
+}
+
+public struct GroupUpdateResponse: Codable, Sendable {
+    public let group: WireGroup?
+}
+
+// MARK: - SSE 实时事件与帧
+
+public struct RuntimeEvent: Codable, Sendable, Equatable {
+    public let eventId: String
+    public let provider: String?
+    public let threadId: String
+    public let createdAt: String?
+    public let turnId: String?
+    public let itemId: String?
+    public let requestId: String?
+    public let botId: String?
+    public let type: String
+    public let streamKind: String?
+    public let delta: String?
+    public let itemType: String?
+    public let text: String?
+    public let ok: Bool?
+    public let terminal: Bool?
+    public let title: String?
+    public let message: String?
+
+    public init(
+        eventId: String,
+        provider: String? = nil,
+        threadId: String,
+        createdAt: String? = nil,
+        turnId: String? = nil,
+        itemId: String? = nil,
+        requestId: String? = nil,
+        botId: String? = nil,
+        type: String,
+        streamKind: String? = nil,
+        delta: String? = nil,
+        itemType: String? = nil,
+        text: String? = nil,
+        ok: Bool? = nil,
+        terminal: Bool? = nil,
+        title: String? = nil,
+        message: String? = nil
+    ) {
+        self.eventId = eventId
+        self.provider = provider
+        self.threadId = threadId
+        self.createdAt = createdAt
+        self.turnId = turnId
+        self.itemId = itemId
+        self.requestId = requestId
+        self.botId = botId
+        self.type = type
+        self.streamKind = streamKind
+        self.delta = delta
+        self.itemType = itemType
+        self.text = text
+        self.ok = ok
+        self.terminal = terminal
+        self.title = title
+        self.message = message
+    }
+}
+
+public enum ServerFrame: Sendable, Equatable {
+    case hello(cursor: String, resumed: Bool)
+    case message(threadId: String, message: WireMessage)
+    case messagePatch(threadId: String, message: WireMessage)
+    case bot(WireBot)
+    case botDeleted(botId: String)
+    case group(WireGroup)
+    case groupDeleted(groupId: String)
+    case sections([String])
+    case botsOrder([String])
+    case groupsOrder([String])
+    case runtime(RuntimeEvent)
+    case unknown(kind: String)
+}
+
+extension ServerFrame: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case kind, cursor, resumed, threadId, message, bot, botId, group, groupId, sections, botIds, groupIds, event
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        switch kind {
+        case "hello":
+            let cursor = try container.decodeIfPresent(String.self, forKey: .cursor) ?? ""
+            let resumed = try container.decodeIfPresent(Bool.self, forKey: .resumed) ?? false
+            self = .hello(cursor: cursor, resumed: resumed)
+        case "message":
+            let threadId = try container.decode(String.self, forKey: .threadId)
+            let message = try container.decode(WireMessage.self, forKey: .message)
+            self = .message(threadId: threadId, message: message)
+        case "message.patch":
+            let threadId = try container.decode(String.self, forKey: .threadId)
+            let message = try container.decode(WireMessage.self, forKey: .message)
+            self = .messagePatch(threadId: threadId, message: message)
+        case "bot":
+            let bot = try container.decode(WireBot.self, forKey: .bot)
+            self = .bot(bot)
+        case "bot.deleted":
+            let botId = try container.decode(String.self, forKey: .botId)
+            self = .botDeleted(botId: botId)
+        case "group":
+            let group = try container.decode(WireGroup.self, forKey: .group)
+            self = .group(group)
+        case "group.deleted":
+            let groupId = try container.decode(String.self, forKey: .groupId)
+            self = .groupDeleted(groupId: groupId)
+        case "sections":
+            let sections = try container.decodeIfPresent([String].self, forKey: .sections) ?? []
+            self = .sections(sections)
+        case "bots.order":
+            let ids = try container.decodeIfPresent([String].self, forKey: .botIds) ?? []
+            self = .botsOrder(ids)
+        case "groups.order":
+            let ids = try container.decodeIfPresent([String].self, forKey: .groupIds) ?? []
+            self = .groupsOrder(ids)
+        case "runtime":
+            let event = try container.decode(RuntimeEvent.self, forKey: .event)
+            self = .runtime(event)
+        default:
+            self = .unknown(kind: kind)
+        }
+    }
+}

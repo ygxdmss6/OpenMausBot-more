@@ -1,0 +1,9 @@
+// 复制本文件为 Local.xcconfig（该文件已被 .gitignore 忽略，不会上传至 GitHub）
+// 使用免费个人 Apple ID 真机运行/无线同步时，只需填写以下两项：
+
+// 1. 你的 Apple Team ID（在 Xcode -> Settings -> Accounts 登录 Apple ID 后，
+//    或点击项目 Signing & Capabilities 选择 Personal Team 即可自动看到 10 位字母数字 ID）
+DEVELOPMENT_TEAM = YOUR_TEAM_ID_HERE
+
+// 2. 个人专属 Bundle Identifier（必须全球唯一，可把 yourname 改成你自己的英文昵称）
+PRODUCT_BUNDLE_IDENTIFIER = dev.openmausbot.yourname.ios

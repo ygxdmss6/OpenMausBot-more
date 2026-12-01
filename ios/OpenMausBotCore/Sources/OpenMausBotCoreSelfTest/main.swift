@@ -1,0 +1,108 @@
+import Foundation
+import OpenMausBotCore
+
+@main
+struct OpenMausBotCoreSelfTest {
+    static var passed = 0
+    static var failed = 0
+
+    static func assertEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String) {
+        if actual == expected {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)]: expected \(expected), got \(actual)\n", stderr)
+        }
+    }
+
+    static func assertTrue(_ cond: Bool, _ label: String) {
+        if cond {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)]\n", stderr)
+        }
+    }
+
+    static func main() throws {
+        // 1. 配对二维码解析与端点优先级
+        let endpointsJSON = #"[{"url":"https://bot.example.com","kind":"hosted","priority":10},{"url":"http://192.168.1.20:8799","kind":"lan","priority":5}]"#
+        let encoded = Data(endpointsJSON.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let token = "omb_pair_" + String(repeating: "a", count: 43)
+        let raw = "openmausbot://pair?address=https%3A%2F%2Fbot.example.com&token=\(token)&code=123456&name=My%20Mac&endpoints=\(encoded)"
+        let invite = PairingInvite.parse(raw)
+        assertTrue(invite != nil, "pairing invite parsed")
+        assertEqual(invite?.primaryBaseURL.absoluteString, "https://bot.example.com", "primary url")
+        assertEqual(invite?.allCandidateURLs.map(\.absoluteString), ["https://bot.example.com", "http://192.168.1.20:8799"], "candidate ordering")
+        assertTrue(PairingInvite.parse("openmausbot://pair?address=https://bot.example.com&token=bad") == nil, "reject short token")
+        assertEqual(PairingInvite.normalizeServerURL("bot.example.com")?.absoluteString, "https://bot.example.com", "https default")
+        assertEqual(PairingInvite.normalizeServerURL("192.168.1.8:8799")?.absoluteString, "http://192.168.1.8:8799", "lan http default")
+
+        // 2. 多 Bot 并发流式气泡状态机
+        let engine = ConcurrentLiveReplyEngine()
+        let room = "room-1"
+        engine.apply(RuntimeEvent(eventId: "e1", threadId: room, turnId: "t-a", botId: "b1", type: "turn.started"))
+        engine.apply(RuntimeEvent(eventId: "e2", threadId: room, turnId: "t-a", itemId: "b1:0", botId: "b1", type: "content.delta", streamKind: "assistant_text", delta: "云算力正在"))
+        engine.apply(RuntimeEvent(eventId: "e3", threadId: room, turnId: "t-b", botId: "b2", type: "turn.started"))
+        engine.apply(RuntimeEvent(eventId: "e4", threadId: room, turnId: "t-b", itemId: "b2:0", botId: "b2", type: "content.delta", streamKind: "assistant_text", delta: "代码搭档同步"))
+        engine.apply(RuntimeEvent(eventId: "e5", threadId: room, turnId: "t-a", itemId: "b1:0", botId: "b1", type: "content.delta", streamKind: "assistant_text", delta: "检查显存"))
+        engine.apply(RuntimeEvent(eventId: "e6", threadId: room, turnId: "t-b", itemId: "b2:0", botId: "b2", type: "content.delta", streamKind: "assistant_text", delta: "审阅脚本"))
+        let both = engine.liveMessages(for: room, transcript: []) { id in id.map { MessageSpeaker(botId: $0, name: $0, color: "green") } }
+        assertEqual(both.count, 2, "two concurrent streaming bubbles")
+        assertEqual(both[0].text, "云算力正在检查显存", "b1 stream text")
+        assertEqual(both[1].text, "代码搭档同步审阅脚本", "b2 stream text")
+        engine.apply(RuntimeEvent(eventId: "e7", threadId: room, turnId: "t-a", botId: "b1", type: "turn.completed", ok: true))
+        let onlyB2 = engine.liveMessages(for: room, transcript: []) { id in id.map { MessageSpeaker(botId: $0, name: $0, color: "blue") } }
+        assertEqual(onlyB2.count, 1, "b1 end preserves b2")
+        assertEqual(onlyB2[0].from?.botId, "b2", "remaining speaker is b2")
+        let saved = WireMessage(id: "m99", role: "bot", kind: "text", text: "代码搭档同步审阅脚本", at: 1000, turnId: "t-b", itemId: "b2:0")
+        engine.noteSavedMessage(threadId: room, message: saved)
+        assertTrue(engine.liveMessages(for: room, transcript: [saved]) { _ in nil }.isEmpty, "settled after saved message")
+
+        // 3. 1~6 宫格群头像布局与超出截断
+        assertEqual(RoomAvatarGridPlan.plan(memberCount: 3).rows, [[0], [1, 2]], "3-grid")
+        assertEqual(RoomAvatarGridPlan.plan(memberCount: 6).rows, [[0, 1, 2], [3, 4, 5]], "6-grid")
+        assertEqual(RoomAvatarGridPlan.plan(memberCount: 12).visibleCount, 6, "cap at 6")
+
+        // 4. SSE 拆包粘包解析与 ServerFrame 解码
+        var sse = SSEByteStreamDecoder()
+        assertTrue(sse.feed(Data(": ping\n\nid: s1:5\ndata: {\"kind\":\"hello\",\"cursor\":\"s1:5\"".utf8)).isEmpty, "partial chunk held")
+        let frames = sse.feed(Data(",\"resumed\":true}\n\ndata: {\"kind\":\"group.deleted\",\"groupId\":\"g9\"}\n\n".utf8))
+        assertEqual(frames.count, 2, "two complete frames")
+        let dec = JSONDecoder()
+        assertEqual(try dec.decode(ServerFrame.self, from: Data(frames[0].data.utf8)), .hello(cursor: "s1:5", resumed: true), "hello frame")
+        assertEqual(try dec.decode(ServerFrame.self, from: Data(frames[1].data.utf8)), .groupDeleted(groupId: "g9"), "group deleted frame")
+
+        // 5. 附件标记往返与 @提及解析
+        let composed = AttachmentMarkup.compose(text: "看图", attachments: [
+            ParsedInlineAttachment(kind: "image", path: "/api/attachments/x.png", name: "x.png"),
+        ])
+        let split = AttachmentMarkup.split(composed)
+        assertEqual(split.displayText, "看图", "split display text")
+        assertEqual(split.images.count, 1, "split image count")
+        assertEqual(AttachmentMarkup.activeMentionQuery(in: "问下 @云算"), "云算", "mention query")
+        assertEqual(AttachmentMarkup.replaceActiveMention(in: "问下 @云算", with: "云算力"), "问下 @云算力 ", "mention replace")
+
+        // 6. Markdown 块解析与 WireGroup 并发字段
+        let blocks = MarkdownBlockParser.parse("## 标题\n\n正文\n\n```swift\nlet a = 1\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |")
+        assertEqual(blocks.count, 4, "markdown blocks count")
+        let groupJSON = #"{"id":"g1","threadId":"t1","name":"科研推进","memberIds":["b1","b2","b3"],"defaultResponder":{"kind":"everyone"},"unread":false,"working":true,"busyBotId":"b1","busyBotIds":["b1","b2","b3"]}"#
+        let group = try dec.decode(WireGroup.self, from: Data(groupJSON.utf8))
+        assertEqual(group.activeThreadSpeakerIds, ["b1", "b2", "b3"], "concurrent busyBotIds")
+
+        // 7. 服务端磁盘附件路径自动转 HTTP 预览/头像路径
+        assertEqual(UploadedAttachment.httpPath(for: "/var/data/attachments/abc-123.jpg"), "/api/attachments/abc-123.jpg", "posix disk path to attachment url")
+        assertEqual(UploadedAttachment.httpPath(for: #"C:\data\attachments\abc-123.png"#), "/api/attachments/abc-123.png", "windows disk path to attachment url")
+        assertEqual(UploadedAttachment.httpPath(for: "/api/attachments/already.webp"), "/api/attachments/already.webp", "keep api attachment url")
+
+        if failed > 0 {
+            fputs("OpenMausBotCoreSelfTest: \(passed) passed, \(failed) failed\n", stderr)
+            exit(1)
+        }
+        print("OpenMausBotCoreSelfTest: ALL \(passed) assertions passed!")
+    }
+}

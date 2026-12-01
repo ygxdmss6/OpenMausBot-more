@@ -1,0 +1,384 @@
+import PhotosUI
+import SwiftUI
+import UIKit
+import OpenMausBotCore
+
+/// 群聊设置页：编辑群头像（系统相册上传或恢复成员拼贴）、切换默认回复模式、群公告、成员暂停与多话题切换。
+struct RoomSettingsView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let groupId: String
+
+    @State private var nameInput = ""
+    @State private var descriptionInput = ""
+    @State private var bulletinInput = ""
+    @State private var responderKind = "everyone"
+    @State private var responderBotId = ""
+    @State private var avatarPickerItem: PhotosPickerItem?
+    @State private var saving = false
+    @State private var statusMessage: String?
+
+    private var group: WireGroup? {
+        store.groups.first(where: { $0.id == groupId })
+    }
+
+    private var members: [WireBot] {
+        guard let group else { return [] }
+        let map = Dictionary(uniqueKeysWithValues: store.bots.map { ($0.id, $0) })
+        return group.memberIds.compactMap { map[$0] }
+    }
+
+    var body: some View {
+        NavigationStack {
+            if let group {
+                Form {
+                    Section {
+                        HStack(spacing: 16) {
+                            RoomAvatarView(group: group, members: members, size: 64)
+                            VStack(alignment: .leading, spacing: 8) {
+                                PhotosPicker(selection: $avatarPickerItem, matching: .images) {
+                                    Label(group.avatarUrl != nil ? "更换群头像" : "上传自定义群头像", systemImage: "photo.badge.plus")
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                }
+                                if group.avatarUrl != nil {
+                                    Button("恢复默认成员头像集合", role: .destructive) {
+                                        Task { await clearAvatar() }
+                                    }
+                                    .font(.system(size: 13.5))
+                                } else {
+                                    Text("未上传时自动拼接前 6 位成员头像")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } header: {
+                        Text("群聊头像")
+                    }
+
+                    Section("基本资料") {
+                        TextField("群聊名称", text: $nameInput)
+                        TextField("一句话简介（可选）", text: $descriptionInput)
+                        TextField("群公告 / 共享指令", text: $bulletinInput, axis: .vertical)
+                            .lineLimit(2...6)
+                    }
+
+                    Section {
+                        Picker("回复方式", selection: $responderKind) {
+                            Text("所有人看到，各自决定是否回复（并发）").tag("everyone")
+                            Text("指定默认回复成员").tag("member")
+                            Text("仅在被 @ 提及时回复").tag("mentions")
+                        }
+                        if responderKind == "member" {
+                            Picker("默认回复人", selection: $responderBotId) {
+                                ForEach(members) { member in
+                                    Text(member.name).tag(member.id)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("群聊响应模式")
+                    } footer: {
+                        Text("选择「所有人看到，各自决定是否回复」时，所有成员会真正并发读取消息，相关成员同时回复，无关成员自动静默。")
+                    }
+
+                    if let tasks = group.tasks, tasks.count > 1 {
+                        Section("话题列表（点击切换）") {
+                            ForEach(tasks.filter { $0.archivedAt == nil }) { task in
+                                Button {
+                                    Task {
+                                        await store.switchGroupTask(groupId: group.id, threadId: task.threadId)
+                                        dismiss()
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(task.title)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        if task.threadId == group.threadId {
+                                            Image(systemName: "checkmark")
+                                                .foregroundStyle(GrokTheme.accent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Section("群成员（\(members.count)）") {
+                        ForEach(members) { member in
+                            let held = group.holds?[member.id] != nil
+                            HStack(spacing: 10) {
+                                BotMascotView(bot: member, size: 30, working: group.activeThreadSpeakerIds.contains(member.id))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(member.name)
+                                        .font(.system(size: 15, weight: .medium))
+                                    if let title = member.title, !title.isEmpty {
+                                        Text(title)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Toggle(
+                                    "",
+                                    isOn: Binding(
+                                        get: { !held },
+                                        set: { active in
+                                            Task { await store.setGroupHold(groupId: group.id, botId: member.id, held: !active) }
+                                        }
+                                    )
+                                )
+                                .labelsHidden()
+                            }
+                        }
+                    }
+
+                    if let statusMessage {
+                        Section {
+                            Text(statusMessage)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .navigationTitle("群聊设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(saving ? "保存中…" : "保存") {
+                            Task { await saveChanges() }
+                        }
+                        .disabled(saving)
+                    }
+                }
+                .onAppear {
+                    nameInput = group.name
+                    descriptionInput = group.description ?? ""
+                    bulletinInput = group.bulletin ?? ""
+                    responderKind = group.defaultResponder.kind
+                    responderBotId = group.defaultResponder.botId ?? members.first?.id ?? ""
+                }
+                .onChange(of: avatarPickerItem) { _, item in
+                    guard let item else { return }
+                    Task { await uploadAvatar(item) }
+                }
+            } else {
+                Text("群聊不存在")
+            }
+        }
+    }
+
+    private func saveChanges() async {
+        saving = true
+        defer { saving = false }
+        let responder: GroupDefaultResponder
+        switch responderKind {
+        case "member":
+            responder = .member(responderBotId.isEmpty ? (members.first?.id ?? "") : responderBotId)
+        case "mentions":
+            responder = .mentions
+        default:
+            responder = .everyone
+        }
+        do {
+            try await store.updateGroup(
+                groupId: groupId,
+                patch: GroupPatchPayload(
+                    name: nameInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                    description: descriptionInput.trimmingCharacters(in: .whitespacesAndNewlines),
+                    bulletin: bulletinInput,
+                    defaultResponder: responder
+                )
+            )
+            statusMessage = "已保存并同步到服务端"
+            dismiss()
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    private func uploadAvatar(_ item: PhotosPickerItem) async {
+        saving = true
+        defer {
+            saving = false
+            avatarPickerItem = nil
+        }
+        guard let raw = try? await item.loadTransferable(type: Data.self) else { return }
+        let payload = UIImage(data: raw)?.jpegData(compressionQuality: 0.85) ?? raw
+        do {
+            let uploaded = try await store.uploadImageData(payload, mime: "image/jpeg")
+            try await store.updateGroup(groupId: groupId, patch: GroupPatchPayload(avatarUrl: uploaded.attachmentURLPath))
+            statusMessage = "群头像已更新"
+        } catch {
+            statusMessage = "上传失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func clearAvatar() async {
+        saving = true
+        defer { saving = false }
+        do {
+            try await store.updateGroup(groupId: groupId, patch: GroupPatchPayload(clearAvatarUrl: true))
+            statusMessage = "已恢复默认成员头像集合"
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+}
+
+/// 新建群聊弹窗（默认采用全员自主决定 + 并发回复模式）。
+struct NewGroupSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var selectedBotIds: Set<String> = []
+    @State private var avatarPickerItem: PhotosPickerItem?
+    @State private var uploadedAvatarUrl: String?
+    @State private var creating = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("群聊名称与头像") {
+                    TextField("群聊名称（留空自动生成）", text: $name)
+                    PhotosPicker(selection: $avatarPickerItem, matching: .images) {
+                        Label(uploadedAvatarUrl != nil ? "已选择自定义头像（点击更换）" : "上传群头像（可选）", systemImage: "photo")
+                    }
+                }
+
+                Section("选择成员（至少 2 个，已选 \(selectedBotIds.count)）") {
+                    ForEach(store.bots) { bot in
+                        Button {
+                            if selectedBotIds.contains(bot.id) {
+                                selectedBotIds.remove(bot.id)
+                            } else {
+                                selectedBotIds.insert(bot.id)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                BotMascotView(bot: bot, size: 28)
+                                Text(bot.name)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: selectedBotIds.contains(bot.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedBotIds.contains(bot.id) ? GrokTheme.accent : .secondary)
+                            }
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("新建群聊")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(creating ? "创建中…" : "创建") {
+                        Task { await create() }
+                    }
+                    .disabled(creating || selectedBotIds.count < 2)
+                }
+            }
+            .onChange(of: avatarPickerItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let raw = try? await item.loadTransferable(type: Data.self) {
+                        let data = UIImage(data: raw)?.jpegData(compressionQuality: 0.85) ?? raw
+                        if let uploaded = try? await store.uploadImageData(data, mime: "image/jpeg") {
+                            uploadedAvatarUrl = uploaded.attachmentURLPath
+                        }
+                    }
+                    avatarPickerItem = nil
+                }
+            }
+        }
+    }
+
+    private func create() async {
+        creating = true
+        defer { creating = false }
+        let orderedIds = store.bots.map(\.id).filter { selectedBotIds.contains($0) }
+        do {
+            _ = try await store.createGroup(
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                memberIds: orderedIds,
+                avatarUrl: uploadedAvatarUrl,
+                defaultResponder: .everyone
+            )
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// 应用设置页：外观模式、已连接服务器信息与缓存清理。
+struct SettingsSheetView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        @Bindable var bindableStore = store
+        NavigationStack {
+            Form {
+                Section("外观主题") {
+                    Picker("主题", selection: $bindableStore.appearance) {
+                        ForEach(AppAppearance.allCases) { item in
+                            Text(item.label).tag(item)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+
+                if let active = store.activeProfile {
+                    Section("当前连接服务器") {
+                        LabeledContent("名称", value: active.name)
+                        LabeledContent("地址", value: active.baseURL)
+                        if !active.fallbackURLs.isEmpty {
+                            LabeledContent("备用端点", value: "\(active.fallbackURLs.count) 个")
+                        }
+                        Button("立即重新同步") {
+                            Task {
+                                try? await store.refreshSnapshot()
+                                Haptics.success()
+                            }
+                        }
+                    }
+                }
+
+                Section("存储与会话") {
+                    Button("清空图片缓存") {
+                        store.clearImageCache()
+                        Haptics.light()
+                    }
+                    Button("断开并退出当前服务器", role: .destructive) {
+                        store.signOutCurrentServer()
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
