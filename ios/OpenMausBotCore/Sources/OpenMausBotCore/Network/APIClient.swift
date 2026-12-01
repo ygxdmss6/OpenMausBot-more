@@ -75,13 +75,31 @@ public actor APIClient {
     private var baseURL: URL
     private var token: String?
     private let session: URLSession
+    private let streamSession: URLSession
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
-    public init(baseURL: URL, token: String? = nil, session: URLSession = .shared) {
+    public init(baseURL: URL, token: String? = nil, session: URLSession? = nil) {
         self.baseURL = baseURL
         self.token = token
-        self.session = session
+        if let session {
+            self.session = session
+            self.streamSession = session
+        } else {
+            let apiCfg = URLSessionConfiguration.default
+            apiCfg.httpMaximumConnectionsPerHost = 6
+            apiCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            apiCfg.timeoutIntervalForRequest = 30
+            apiCfg.waitsForConnectivity = false
+            self.session = URLSession(configuration: apiCfg)
+
+            let sseCfg = URLSessionConfiguration.ephemeral
+            sseCfg.timeoutIntervalForRequest = TimeInterval.infinity
+            sseCfg.timeoutIntervalForResource = TimeInterval.infinity
+            sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            sseCfg.waitsForConnectivity = false
+            self.streamSession = URLSession(configuration: sseCfg)
+        }
         self.decoder = JSONDecoder()
         self.encoder = JSONEncoder()
     }
@@ -134,20 +152,49 @@ public actor APIClient {
         }
     }
 
-    /// 依次探测候选端点（局域网 / Tailscale / 公网域名），返回第一个健康可达的地址。
-    public static func selectReachableURL(from candidates: [URL], session: URLSession = .shared) async -> URL? {
-        for candidate in candidates {
-            guard var comps = URLComponents(url: candidate, resolvingAgainstBaseURL: false) else { continue }
-            comps.path = "/api/health"
-            guard let healthURL = comps.url else { continue }
-            var req = URLRequest(url: healthURL)
-            req.timeoutInterval = 3
-            if let (_, res) = try? await session.data(for: req),
-               (res as? HTTPURLResponse)?.statusCode == 200 {
-                return candidate
-            }
+    public func measureHealthRTT() async -> Int? {
+        guard let url = buildURL(path: "/api/health") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 4
+        let start = Date()
+        do {
+            let (_, response) = try await session.data(for: req)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            return max(1, Int(Date().timeIntervalSince(start) * 1000))
+        } catch {
+            return nil
         }
-        return candidates.first
+    }
+
+    /// 并发竞速探测全部候选端点（局域网 / Tailscale / 公网域名），谁最先返回 HTTP 200 就立刻采用谁，大幅降低寝室/居家网络 RTT。
+    public static func selectReachableURL(from candidates: [URL], session: URLSession = .shared) async -> URL? {
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+
+        return await withTaskGroup(of: URL?.self) { group in
+            for candidate in candidates {
+                group.addTask {
+                    guard var comps = URLComponents(url: candidate, resolvingAgainstBaseURL: false) else { return nil }
+                    comps.path = "/api/health"
+                    guard let healthURL = comps.url else { return nil }
+                    var req = URLRequest(url: healthURL)
+                    req.timeoutInterval = 3.5
+                    req.cachePolicy = .reloadIgnoringLocalCacheData
+                    if let (_, res) = try? await session.data(for: req),
+                       (res as? HTTPURLResponse)?.statusCode == 200 {
+                        return candidate
+                    }
+                    return nil
+                }
+            }
+            for await winner in group {
+                if let winner {
+                    group.cancelAll()
+                    return winner
+                }
+            }
+            return candidates.first
+        }
     }
 
     // MARK: - 列表与历史消息
@@ -466,6 +513,30 @@ public actor APIClient {
         return res.servers ?? []
     }
 
+    // MARK: - 引擎实例与切换 Bot 模型 / 思考速度
+
+    public func fetchInstances(fresh: Bool = false) async throws -> [WireInstance] {
+        let query = fresh ? [URLQueryItem(name: "fresh", value: "1")] : []
+        let res: InstancesResponse = try await request(method: "GET", path: "/api/instances", query: query)
+        return res.instances
+    }
+
+    public func setBotModel(botId: String, selection: ModelSelection, threadId: String? = nil) async throws -> WireBot? {
+        struct Body: Encodable {
+            let modelSelection: ModelSelection
+            let threadId: String?
+        }
+        struct Envelope: Decodable {
+            let bot: WireBot?
+        }
+        let res: Envelope = try await request(
+            method: "PATCH",
+            path: "/api/bots/\(botId)",
+            body: Body(modelSelection: selection, threadId: threadId)
+        )
+        return res.bot
+    }
+
     // MARK: - 附件上传、带鉴权下载与语音合成
 
     public func uploadImage(data: Data, mime: String, uploadId: String = UUID().uuidString) async throws -> UploadedAttachment {
@@ -546,7 +617,7 @@ public actor APIClient {
     public func openEventStream(since cursor: String?) -> AsyncThrowingStream<SSEFrameEnvelope, Error> {
         let currentBase = self.baseURL
         let currentToken = self.token
-        let currentSession = self.session
+        let currentSession = self.streamSession
         let currentDecoder = self.decoder
 
         return AsyncThrowingStream { continuation in

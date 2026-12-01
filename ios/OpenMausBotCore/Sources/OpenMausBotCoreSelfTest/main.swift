@@ -107,6 +107,21 @@ struct OpenMausBotCoreSelfTest {
         let cat = try dec.decode(ConnectorCatalogResponse.self, from: Data(catJSON.utf8))
         assertEqual(cat.cards.first?.slug, "gmail", "connector catalog decode")
 
+        // 9. 实例模型目录解码与实时思考流无缝转正文
+        let instJSON = #"{"instances":[{"instanceId":"antigravity","displayName":"Google Gemini (Antigravity)","snapshot":{"state":"available"},"models":{"default":"gemini-4-neon","options":[{"id":"gemini-4-neon","label":"Gemini 4 Neon","variants":[{"id":"low","label":"Low"},{"id":"high","label":"High"}]}]},"capabilities":{"modelVariants":true}}]}"#
+        let instRes = try dec.decode(InstancesResponse.self, from: Data(instJSON.utf8))
+        assertEqual(instRes.instances.first?.isAvailable, true, "instance available")
+        assertEqual(instRes.instances.first?.models?.options.first?.variants?.count, 2, "model variants decode")
+
+        let thinkEngine = ConcurrentLiveReplyEngine()
+        thinkEngine.apply(RuntimeEvent(eventId: "th-1", threadId: "t-think", turnId: "u1", botId: "b1", type: "content.delta", streamKind: "reasoning_text", delta: "正在检索论文数据"))
+        let thinkRows = thinkEngine.liveMessages(for: "t-think", transcript: []) { _ in MessageSpeaker(botId: "b1", name: "科研写作", color: "blue") }
+        assertEqual(thinkRows.first?.kind, "thinking", "reasoning renders thinking bubble before text")
+        thinkEngine.apply(RuntimeEvent(eventId: "th-2", threadId: "t-think", turnId: "u1", itemId: "m1", botId: "b1", type: "content.delta", streamKind: "assistant_text", delta: "结果如下"))
+        let textRows = thinkEngine.liveMessages(for: "t-think", transcript: []) { _ in MessageSpeaker(botId: "b1", name: "科研写作", color: "blue") }
+        assertEqual(textRows.first?.kind, "text", "assistant text seamlessly replaces thinking bubble")
+        assertEqual(textRows.first?.text, "结果如下", "assistant text payload")
+
         if failed > 0 {
             fputs("OpenMausBotCoreSelfTest: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

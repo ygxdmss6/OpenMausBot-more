@@ -77,10 +77,20 @@ final class AppStore {
     var bots: [WireBot] = []
     var groups: [WireGroup] = []
     var sections: [String] = []
+    var instances: [WireInstance] = []
+    var loadingInstances: Bool = false
+    var activeEndpointURL: String?
+    var activeEndpointRTTMs: Int?
+    var pendingThinkingThreads: Set<String> = []
     var messagesByThread: [String: [WireMessage]] = [:]
     var hasMoreByThread: [String: Bool] = [:]
     var loadingOlderThreads: Set<String> = []
     var liveRevision: Int = 0
+
+    var availableInstances: [WireInstance] {
+        let ready = instances.filter(\.isAvailable)
+        return ready.isEmpty ? instances : ready
+    }
 
     // 配对深度链接暂存
     var pendingInvite: PairingInvite?
@@ -92,6 +102,7 @@ final class AppStore {
     private var apiClient: APIClient?
     private let liveEngine = ConcurrentLiveReplyEngine()
     private var sseTask: Task<Void, Never>?
+    private var liveFlushTask: Task<Void, Never>?
     private var sseCursor: String?
     private var imageCache = NSCache<NSString, UIImage>()
     private var inFlightImages: [String: Task<UIImage?, Never>] = [:]
@@ -226,6 +237,173 @@ final class AppStore {
         }
     }
 
+    // MARK: - 模型切换、全员提速与局域网竞速直连
+
+    func loadInstances(fresh: Bool = false) async {
+        guard let client = apiClient else { return }
+        loadingInstances = true
+        defer { loadingInstances = false }
+        if let list = try? await client.fetchInstances(fresh: fresh) {
+            instances = list
+        }
+    }
+
+    func updateBotModel(botId: String, selection: ModelSelection) async throws {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let threadId = bots.first(where: { $0.id == botId })?.threadId
+        if let updated = try await client.setBotModel(botId: botId, selection: selection, threadId: threadId),
+           let idx = bots.firstIndex(where: { $0.id == updated.id }) {
+            bots[idx] = updated
+        } else if let idx = bots.firstIndex(where: { $0.id == botId }) {
+            let old = bots[idx]
+            bots[idx] = WireBot(
+                id: old.id,
+                threadId: old.threadId,
+                mainThreadId: old.mainThreadId,
+                name: old.name,
+                title: old.title,
+                description: old.description,
+                color: old.color,
+                mascotExpression: old.mascotExpression,
+                mascotBody: old.mascotBody,
+                mascotBodyColor: old.mascotBodyColor,
+                mascotFaceColor: old.mascotFaceColor,
+                avatarUrl: old.avatarUrl,
+                unread: old.unread,
+                busy: old.busy,
+                activity: old.activity,
+                waitingForTeammates: old.waitingForTeammates,
+                pinned: old.pinned,
+                hidden: old.hidden,
+                section: old.section,
+                voice: old.voice,
+                modelSelection: selection,
+                tasks: old.tasks,
+                messages: old.messages,
+                hasMore: old.hasMore
+            )
+        }
+        Haptics.success()
+    }
+
+    /// 为指定 Bot 推导极速挡配置（Codex 优先切 `+priority` Fast 模型 + 指定 effort；Antigravity 切指定 variant）。
+    func recommendedFastSelection(for bot: WireBot, targetLevel: String = "medium") -> ModelSelection? {
+        guard let current = bot.modelSelection else { return nil }
+        let inst = instances.first(where: { $0.instanceId == current.instanceId })
+        let options = inst?.models?.options ?? []
+
+        // 优先尝试同名 +priority 极速通道（如 gpt-6.1-sol -> gpt-6.1-sol+priority）
+        let fastCandidateId = current.model.hasSuffix("+priority") ? current.model : "\(current.model)+priority"
+        let matchedFastOption = options.first(where: { $0.id == fastCandidateId })
+        let chosenOption = matchedFastOption ?? options.first(where: { $0.id == current.model })
+        let nextModelId = matchedFastOption?.id ?? current.model
+
+        if let variants = chosenOption?.variants, !variants.isEmpty {
+            let picked = variants.first(where: { $0.id == targetLevel })?.id
+                ?? variants.first(where: { $0.id == "medium" })?.id
+                ?? variants.first?.id
+            return ModelSelection(instanceId: current.instanceId, model: nextModelId, effort: nil, variant: picked)
+        }
+
+        let efforts = chosenOption?.effortLevels ?? inst?.capabilities?.effortLevels ?? []
+        if !efforts.isEmpty {
+            let picked = efforts.first(where: { $0 == targetLevel })
+                ?? efforts.first(where: { $0 == "medium" })
+                ?? efforts.first
+            return ModelSelection(instanceId: current.instanceId, model: nextModelId, effort: picked, variant: nil)
+        }
+
+        return ModelSelection(
+            instanceId: current.instanceId,
+            model: nextModelId,
+            effort: current.effort != nil ? targetLevel : nil,
+            variant: current.variant != nil ? targetLevel : nil
+        )
+    }
+
+    func applyFastSpeedToAllBots(targetLevel: String = "medium") async -> Int {
+        if instances.isEmpty {
+            await loadInstances()
+        }
+        var updatedCount = 0
+        for bot in bots {
+            guard let fast = recommendedFastSelection(for: bot, targetLevel: targetLevel),
+                  fast != bot.modelSelection else {
+                continue
+            }
+            if (try? await updateBotModel(botId: bot.id, selection: fast)) != nil {
+                updatedCount += 1
+            }
+        }
+        return updatedCount
+    }
+
+    func displayModelBadge(for bot: WireBot) -> String {
+        guard let sel = bot.modelSelection else { return "选择模型" }
+        let inst = instances.first(where: { $0.instanceId == sel.instanceId })
+        let label = inst?.models?.options.first(where: { $0.id == sel.model })?.label ?? sel.model
+        let levelRaw = sel.variant ?? sel.effort
+        if let levelRaw, !levelRaw.isEmpty {
+            return "\(label) · \(Self.speedLabel(for: levelRaw))"
+        }
+        return label
+    }
+
+    static func speedLabel(for level: String) -> String {
+        switch level.lowercased() {
+        case "low": return "极速"
+        case "medium": return "均衡"
+        case "high": return "深度"
+        case "xhigh": return "超深"
+        case "max", "ultra": return "极限"
+        default: return level
+        }
+    }
+
+    /// 为当前服务器添加或更新局域网高速直连备用地址，并立即触发并发竞速切换。
+    func addFallbackEndpoint(_ rawAddress: String) async throws {
+        guard let normalized = PairingInvite.normalizeServerURL(rawAddress) else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        guard var profile = activeProfile,
+              let idx = profiles.firstIndex(where: { $0.id == profile.id }),
+              let token = keychain.loadToken(for: profile.id) else {
+            throw OpenMausBotAPIError.unauthorized("尚未连接服务器")
+        }
+        let targetStr = normalized.absoluteString
+        if profile.baseURL.lowercased() != targetStr.lowercased() {
+            profile.fallbackURLs.removeAll { $0.lowercased() == targetStr.lowercased() }
+            profile.fallbackURLs.insert(targetStr, at: 0)
+            profiles[idx] = profile
+            persistProfiles()
+        }
+        await connect(profile: profile, token: token)
+    }
+
+    func removeFallbackEndpoint(_ urlString: String) {
+        guard var profile = activeProfile,
+              let idx = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+        profile.fallbackURLs.removeAll { $0 == urlString }
+        profiles[idx] = profile
+        persistProfiles()
+    }
+
+    func reselectFastestEndpoint() async {
+        guard let profile = activeProfile, let token = keychain.loadToken(for: profile.id) else { return }
+        await connect(profile: profile, token: token)
+    }
+
+    private func scheduleLiveFlush() {
+        guard liveFlushTask == nil else { return }
+        liveFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000) // 50ms 合并节流，120Hz 顺滑不掉帧
+            await MainActor.run {
+                self?.liveFlushTask = nil
+                self?.liveRevision += 1
+            }
+        }
+    }
+
     // MARK: - 启动与生命周期
 
     func bootstrap() async {
@@ -331,10 +509,13 @@ final class AppStore {
         let chosen = await APIClient.selectReachableURL(from: candidates) ?? URL(string: profile.baseURL)!
         let client = APIClient(baseURL: chosen, token: token)
         self.apiClient = client
+        self.activeEndpointURL = chosen.absoluteString
+        self.activeEndpointRTTMs = await client.measureHealthRTT()
 
         do {
             try await refreshSnapshot()
             startEventStreamLoop()
+            Task { await self.loadInstances() }
         } catch let error as OpenMausBotAPIError {
             if case .unauthorized(let msg) = error {
                 bannerError = msg
@@ -433,6 +614,9 @@ final class AppStore {
             }
 
         case .message(let threadId, let message):
+            if !message.isUser {
+                pendingThinkingThreads.remove(threadId)
+            }
             liveEngine.noteSavedMessage(threadId: threadId, message: message)
             appendOrReplaceMessage(threadId: threadId, message: message)
             liveRevision += 1
@@ -483,7 +667,15 @@ final class AppStore {
 
         case .runtime(let event):
             liveEngine.apply(event)
-            liveRevision += 1
+            if event.type == "content.delta" {
+                pendingThinkingThreads.remove(event.threadId)
+                scheduleLiveFlush()
+            } else {
+                if event.type == "turn.completed" || event.type == "runtime.error" || event.type == "session.exited" {
+                    pendingThinkingThreads.remove(event.threadId)
+                }
+                liveRevision += 1
+            }
 
         case .unknown:
             break
@@ -575,12 +767,14 @@ final class AppStore {
                 sendId: sendId
             )
             appendOrReplaceMessage(threadId: threadId, message: optimistic)
+            pendingThinkingThreads.insert(threadId)
             do {
                 let receipt = try await client.sendBotMessage(botId: botId, threadId: threadId, text: fullText, sendId: sendId, replyToId: replyToId)
                 if let confirmed = receipt.message {
                     appendOrReplaceMessage(threadId: threadId, message: confirmed)
                 }
             } catch {
+                pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)
                 bannerError = error.localizedDescription
                 Haptics.warning()
@@ -599,6 +793,7 @@ final class AppStore {
                 sendId: sendId
             )
             appendOrReplaceMessage(threadId: threadId, message: optimistic)
+            pendingThinkingThreads.insert(threadId)
             do {
                 let receipt = try await client.sendGroupMessage(
                     groupId: groupId,
@@ -612,6 +807,7 @@ final class AppStore {
                     appendOrReplaceMessage(threadId: threadId, message: confirmed)
                 }
             } catch {
+                pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)
                 bannerError = error.localizedDescription
                 Haptics.warning()
@@ -626,11 +822,13 @@ final class AppStore {
             switch target {
             case .bot(let botId):
                 guard let bot = bots.first(where: { $0.id == botId }) else { return }
+                pendingThinkingThreads.remove(bot.threadId)
                 liveEngine.stop(threadId: bot.threadId)
                 liveRevision += 1
                 try await client.interruptBot(botId: botId, threadId: bot.threadId)
             case .group(let groupId):
                 guard let group = groups.first(where: { $0.id == groupId }) else { return }
+                pendingThinkingThreads.remove(group.threadId)
                 liveEngine.stop(threadId: group.threadId)
                 liveRevision += 1
                 try await client.interruptGroup(groupId: groupId, threadId: group.threadId)

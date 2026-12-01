@@ -18,6 +18,7 @@ struct RoomSettingsView: View {
     @State private var avatarPickerItem: PhotosPickerItem?
     @State private var saving = false
     @State private var statusMessage: String?
+    @State private var editingModelBotId: String?
 
     private var group: WireGroup? {
         store.groups.first(where: { $0.id == groupId })
@@ -107,20 +108,32 @@ struct RoomSettingsView: View {
                         }
                     }
 
-                    Section("群成员（\(members.count)）") {
+                    Section {
                         ForEach(members) { member in
                             let held = group.holds?[member.id] != nil
                             HStack(spacing: 10) {
-                                BotMascotView(bot: member, size: 30, working: group.activeThreadSpeakerIds.contains(member.id))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(member.name)
-                                        .font(.system(size: 15, weight: .medium))
-                                    if let title = member.title, !title.isEmpty {
-                                        Text(title)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.secondary)
+                                Button {
+                                    Haptics.light()
+                                    editingModelBotId = member.id
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        BotMascotView(
+                                            bot: member,
+                                            localShapeId: store.localMascotShape(for: member.id),
+                                            size: 30,
+                                            working: group.activeThreadSpeakerIds.contains(member.id)
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(member.name)
+                                                .font(.system(size: 15, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                            Text(store.displayModelBadge(for: member))
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
+                                .buttonStyle(.plain)
                                 Spacer()
                                 Toggle(
                                     "",
@@ -134,6 +147,10 @@ struct RoomSettingsView: View {
                                 .labelsHidden()
                             }
                         }
+                    } header: {
+                        Text("群成员（\(members.count)）")
+                    } footer: {
+                        Text("轻点任意成员可切换它的模型与回复速度；右侧开关可临时暂停该成员发言。")
                     }
 
                     if let statusMessage {
@@ -167,6 +184,16 @@ struct RoomSettingsView: View {
                 .onChange(of: avatarPickerItem) { _, item in
                     guard let item else { return }
                     Task { await uploadAvatar(item) }
+                }
+                .sheet(
+                    isPresented: Binding(
+                        get: { editingModelBotId != nil },
+                        set: { if !$0 { editingModelBotId = nil } }
+                    )
+                ) {
+                    if let bid = editingModelBotId {
+                        BotModelSheet(botId: bid)
+                    }
                 }
             } else {
                 Text("群聊不存在")
@@ -327,10 +354,14 @@ struct NewGroupSheet: View {
     }
 }
 
-/// 应用设置页：外观模式、已连接服务器信息与缓存清理。
+/// 应用设置页：外观模式、局域网高速直连竞速、一键全员回话提速与缓存清理。
 struct SettingsSheetView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+
+    @State private var lanEndpointInput = ""
+    @State private var busyAction = false
+    @State private var feedbackText: String?
 
     var body: some View {
         @Bindable var bindableStore = store
@@ -345,25 +376,90 @@ struct SettingsSheetView: View {
                     .pickerStyle(.inline)
                 }
 
+                Section {
+                    Button {
+                        Task { await boostAll(level: "medium", label: "均衡提速（Medium + Fast）") }
+                    } label: {
+                        Label("全员切换为均衡提速（推荐）", systemImage: "gauge.with.needle")
+                    }
+                    .disabled(busyAction)
+
+                    Button {
+                        Task { await boostAll(level: "low", label: "极致秒回（Low + Fast）") }
+                    } label: {
+                        Label("全员切换为极致秒回（最快）", systemImage: "bolt.fill")
+                    }
+                    .disabled(busyAction)
+                } header: {
+                    Text("一键回话加速")
+                } footer: {
+                    Text("自动把各 Bot 的 Codex 升级为 Fast 极速通道，并将深度思考（High / Extra）降至更快挡位；之后仍可在任意单聊页顶部或群成员列表中单独微调。")
+                }
+
                 if let active = store.activeProfile {
-                    Section("当前连接服务器") {
+                    Section {
                         LabeledContent("名称", value: active.name)
-                        LabeledContent("地址", value: active.baseURL)
-                        if !active.fallbackURLs.isEmpty {
-                            LabeledContent("备用端点", value: "\(active.fallbackURLs.count) 个")
+                        LabeledContent("当前线路", value: store.activeEndpointURL ?? active.baseURL)
+                        if let rtt = store.activeEndpointRTTMs {
+                            LabeledContent("当前延迟", value: "\(rtt) ms")
                         }
-                        Button("立即重新同步") {
+                        if !active.fallbackURLs.isEmpty {
+                            ForEach(active.fallbackURLs, id: \.self) { url in
+                                HStack {
+                                    Text(url)
+                                        .font(.system(size: 13, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("移除", role: .destructive) {
+                                        store.removeFallbackEndpoint(url)
+                                    }
+                                    .font(.system(size: 12.5))
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            TextField("局域网直连地址，如 192.168.1.10:8799", text: $lanEndpointInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                            Button("添加并测速") {
+                                Task { await addLANEndpoint() }
+                            }
+                            .disabled(busyAction || lanEndpointInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+
+                        Button("立即竞速切换最快线路") {
                             Task {
-                                try? await store.refreshSnapshot()
+                                busyAction = true
+                                await store.reselectFastestEndpoint()
+                                busyAction = false
+                                if let rtt = store.activeEndpointRTTMs {
+                                    feedbackText = "已切至最快线路（\(store.activeEndpointURL ?? "")，延迟 \(rtt) ms）"
+                                }
                                 Haptics.success()
                             }
                         }
+                        .disabled(busyAction)
+                    } header: {
+                        Text("服务器与局域网高速直连")
+                    } footer: {
+                        Text("在寝室 / 家里同 Wi-Fi 下添加电脑的局域网地址后，App 会并发竞速优先走 2ms 局域网直连，出门切 5G 自动无缝切回公网域名。")
+                    }
+                }
+
+                if let feedbackText {
+                    Section {
+                        Text(feedbackText)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
                     }
                 }
 
                 Section("存储与会话") {
                     Button("清空图片缓存") {
                         store.clearImageCache()
+                        feedbackText = "图片缓存已清空"
                         Haptics.light()
                     }
                     Button("断开并退出当前服务器", role: .destructive) {
@@ -379,6 +475,35 @@ struct SettingsSheetView: View {
                     Button("完成") { dismiss() }
                 }
             }
+        }
+    }
+
+    private func boostAll(level: String, label: String) async {
+        busyAction = true
+        defer { busyAction = false }
+        let changed = await store.applyFastSpeedToAllBots(targetLevel: level)
+        feedbackText = changed > 0
+            ? "已将 \(changed) 个 Bot 切换为「\(label)」，马上对话即可感受提速。"
+            : "当前所有 Bot 均已处于该速度挡位。"
+    }
+
+    private func addLANEndpoint() async {
+        let raw = lanEndpointInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        busyAction = true
+        defer { busyAction = false }
+        do {
+            try await store.addFallbackEndpoint(raw)
+            lanEndpointInput = ""
+            if let rtt = store.activeEndpointRTTMs {
+                feedbackText = "已添加直连线路，当前命中 \(store.activeEndpointURL ?? raw)（延迟 \(rtt) ms）"
+            } else {
+                feedbackText = "已保存备用直连线路，同局域网下将自动优先使用。"
+            }
+            Haptics.success()
+        } catch {
+            feedbackText = error.localizedDescription
+            Haptics.warning()
         }
     }
 }

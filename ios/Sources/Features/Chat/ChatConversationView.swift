@@ -20,6 +20,7 @@ struct ChatConversationView: View {
     @State private var pendingAttachments: [ParsedInlineAttachment] = []
     @State private var uploadingImage = false
     @State private var showingRoomSettings = false
+    @State private var showingBotModel = false
     @State private var previewImagePath: String?
     @State private var rawMessageIds: Set<String> = []
     @FocusState private var composerFocused: Bool
@@ -53,6 +54,7 @@ struct ChatConversationView: View {
                 let hasAtt = !(message.attachments?.isEmpty ?? true)
                 return hasText || hasAtt || message.isLivePlaceholder
             }
+            if message.kind == "thinking" { return true }
             if message.kind == "options" && message.card != nil { return true }
             if message.kind == "activity" && message.tool != nil { return true }
             return false
@@ -125,6 +127,15 @@ struct ChatConversationView: View {
                                 .id(message.id)
                         }
 
+                        if store.pendingThinkingThreads.contains(threadId) && !messages.contains(where: { $0.isLivePlaceholder }) {
+                            thinkingBubbleRow(
+                                speakerName: bot?.name,
+                                text: "正在建立响应，马上回复…",
+                                maxBubbleWidth: maxBubbleWidth
+                            )
+                            .id("pending-thinking-bubble")
+                        }
+
                         Color.clear
                             .frame(height: 8)
                             .id("bottom-anchor")
@@ -183,11 +194,26 @@ struct ChatConversationView: View {
                     }
                     .accessibilityLabel("群聊设置")
                 }
+            } else if bot != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Haptics.light()
+                        showingBotModel = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("切换模型与速度")
+                }
             }
         }
         .sheet(isPresented: $showingRoomSettings) {
             if let group {
                 RoomSettingsView(groupId: group.id)
+            }
+        }
+        .sheet(isPresented: $showingBotModel) {
+            if let bot {
+                BotModelSheet(botId: bot.id)
             }
         }
         .fullScreenCover(
@@ -215,9 +241,11 @@ struct ChatConversationView: View {
 
     private var headerCapsule: some View {
         Button {
+            Haptics.light()
             if group != nil {
-                Haptics.light()
                 showingRoomSettings = true
+            } else if bot != nil {
+                showingBotModel = true
             }
         } label: {
             HStack(spacing: 8) {
@@ -256,15 +284,26 @@ struct ChatConversationView: View {
                         size: 24,
                         working: bot.isWorking
                     )
-                    Text(bot.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(GrokTheme.primaryInk(scheme))
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 0.5) {
+                        Text(bot.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(GrokTheme.primaryInk(scheme))
+                            .lineLimit(1)
+                        HStack(spacing: 3) {
+                            Text(store.displayModelBadge(for: bot))
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 11)
             .padding(.vertical, 4)
-            .background(GrokTheme.raisedSurface(scheme).opacity(0.85))
+            .background(GrokTheme.raisedSurface(scheme).opacity(0.88))
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -320,7 +359,13 @@ struct ChatConversationView: View {
 
     @ViewBuilder
     private func messageRow(_ message: WireMessage, showSpeakerName: Bool, maxBubbleWidth: CGFloat) -> some View {
-        if message.kind == "options", let card = message.card {
+        if message.kind == "thinking" {
+            thinkingBubbleRow(
+                speakerName: message.from?.name,
+                text: message.text ?? "正在思考…",
+                maxBubbleWidth: maxBubbleWidth
+            )
+        } else if message.kind == "options", let card = message.card {
             ApprovalCardView(threadId: threadId, message: message, card: card)
                 .frame(maxWidth: maxBubbleWidth, alignment: .leading)
         } else if message.kind == "activity", let tool = message.tool {
@@ -534,6 +579,34 @@ struct ChatConversationView: View {
                     .padding(.leading, (!message.isUser && group != nil) ? 30 : 4)
                 }
             }
+        }
+    }
+
+    private func thinkingBubbleRow(speakerName: String?, text: String, maxBubbleWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if group != nil, let speakerName, !speakerName.isEmpty {
+                Text(speakerName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    .padding(.leading, 32)
+            }
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(text)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    .lineLimit(2)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+            .background(GrokTheme.cardSurface(scheme).opacity(0.85))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(GrokTheme.hairline(scheme), lineWidth: 0.6)
+            )
+            .frame(maxWidth: maxBubbleWidth, alignment: .leading)
         }
     }
 

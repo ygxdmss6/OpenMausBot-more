@@ -712,6 +712,109 @@ public struct MCPServersResponse: Codable, Sendable {
     public let servers: [MCPServerSummary]?
 }
 
+// MARK: - 引擎实例与可选模型目录（GET /api/instances）
+
+public struct WireInstanceSnapshot: Codable, Sendable, Equatable {
+    public let state: String
+    public let reason: String?
+
+    public init(state: String, reason: String? = nil) {
+        self.state = state
+        self.reason = reason
+    }
+}
+
+public struct WireModelVariant: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
+public struct WireModelOption: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let contextWindow: Int?
+    public let effortLevels: [String]?
+    public let variants: [WireModelVariant]?
+
+    public var isFastTier: Bool {
+        id.contains("+priority") || label.localizedCaseInsensitiveContains("fast")
+    }
+
+    public init(
+        id: String,
+        label: String,
+        contextWindow: Int? = nil,
+        effortLevels: [String]? = nil,
+        variants: [WireModelVariant]? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.contextWindow = contextWindow
+        self.effortLevels = effortLevels
+        self.variants = variants
+    }
+}
+
+public struct WireInstanceModels: Codable, Sendable, Equatable {
+    public let `default`: String?
+    public let options: [WireModelOption]
+
+    public init(default defaultModel: String? = nil, options: [WireModelOption]) {
+        self.`default` = defaultModel
+        self.options = options
+    }
+}
+
+public struct WireInstanceCapabilities: Codable, Sendable, Equatable {
+    public let effortLevels: [String]?
+    public let modelVariants: Bool?
+
+    public init(effortLevels: [String]? = nil, modelVariants: Bool? = nil) {
+        self.effortLevels = effortLevels
+        self.modelVariants = modelVariants
+    }
+}
+
+public struct WireInstance: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { instanceId }
+    public let instanceId: String
+    public let driverKind: String?
+    public let displayName: String
+    public let snapshot: WireInstanceSnapshot?
+    public let models: WireInstanceModels?
+    public let capabilities: WireInstanceCapabilities?
+
+    public var isAvailable: Bool {
+        let s = snapshot?.state.lowercased() ?? ""
+        return s == "available" || s == "ready" || s == "authenticated"
+    }
+
+    public init(
+        instanceId: String,
+        driverKind: String? = nil,
+        displayName: String,
+        snapshot: WireInstanceSnapshot? = nil,
+        models: WireInstanceModels? = nil,
+        capabilities: WireInstanceCapabilities? = nil
+    ) {
+        self.instanceId = instanceId
+        self.driverKind = driverKind
+        self.displayName = displayName
+        self.snapshot = snapshot
+        self.models = models
+        self.capabilities = capabilities
+    }
+}
+
+public struct InstancesResponse: Codable, Sendable {
+    public let instances: [WireInstance]
+}
+
 // MARK: - SSE 实时事件与帧
 
 public struct RuntimeEvent: Codable, Sendable, Equatable {

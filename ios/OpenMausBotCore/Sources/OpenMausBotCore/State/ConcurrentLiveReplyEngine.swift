@@ -1,6 +1,6 @@
 import Foundation
 
-/// 单条实时流式回复项（支持多 Bot 在同一群聊线程中并行流式生长）。
+/// 单条实时流式回复项（支持多 Bot 在同一群聊线程中并行流式生长与实时思考态展示）。
 public struct LiveReplyItem: Identifiable, Sendable, Equatable {
     public var id: String { key }
     public let key: String
@@ -8,6 +8,7 @@ public struct LiveReplyItem: Identifiable, Sendable, Equatable {
     public let turnId: String?
     public let botId: String?
     public var text: String
+    public var thinking: String
     public let at: Double
     public var done: Bool
     public var savedAs: String?
@@ -18,6 +19,7 @@ public struct LiveReplyItem: Identifiable, Sendable, Equatable {
         turnId: String? = nil,
         botId: String? = nil,
         text: String,
+        thinking: String = "",
         at: Double,
         done: Bool = false,
         savedAs: String? = nil
@@ -27,6 +29,7 @@ public struct LiveReplyItem: Identifiable, Sendable, Equatable {
         self.turnId = turnId
         self.botId = botId
         self.text = text
+        self.thinking = thinking
         self.at = at
         self.done = done
         self.savedAs = savedAs
@@ -63,7 +66,9 @@ public final class ConcurrentLiveReplyEngine: @unchecked Sendable {
 
         switch event.type {
         case "content.delta":
-            guard event.streamKind == "assistant_text",
+            let isText = event.streamKind == "assistant_text"
+            let isThinking = event.streamKind == "reasoning_text"
+            guard (isText || isThinking),
                   let delta = event.delta, !delta.isEmpty,
                   markFirstSeen(event.eventId),
                   !state.skipping else {
@@ -71,9 +76,16 @@ public final class ConcurrentLiveReplyEngine: @unchecked Sendable {
             }
             if gapped && !boundarySinceGap.contains(threadId) { return }
 
-            if let idx = matchingOpenIndex(in: state.items, itemId: event.itemId, turnId: event.turnId, botId: event.botId) {
+            if let idx = matchingOpenIndex(in: state.items, itemId: isText ? event.itemId : nil, turnId: event.turnId, botId: event.botId) {
                 if !state.items[idx].done {
-                    state.items[idx].text += delta
+                    if isText {
+                        state.items[idx].text += delta
+                    } else {
+                        state.items[idx].thinking += delta
+                        if state.items[idx].thinking.count > 400 {
+                            state.items[idx].thinking = String(state.items[idx].thinking.suffix(320))
+                        }
+                    }
                 }
             } else {
                 // 仅清除同一发言者（或无 botId 标记的）旧未完成项；其他并发成员的流式气泡完整保留。
@@ -82,10 +94,11 @@ public final class ConcurrentLiveReplyEngine: @unchecked Sendable {
                 }
                 let fresh = LiveReplyItem(
                     key: event.itemId ?? event.eventId,
-                    itemId: event.itemId,
+                    itemId: isText ? event.itemId : nil,
                     turnId: event.turnId,
                     botId: event.botId,
-                    text: delta,
+                    text: isText ? delta : "",
+                    thinking: isThinking ? delta : "",
                     at: nowMs,
                     done: false
                 )
@@ -175,19 +188,37 @@ public final class ConcurrentLiveReplyEngine: @unchecked Sendable {
             }
             remaining.append(item)
             let shown = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !shown.isEmpty else { continue }
-            rows.append(
-                WireMessage(
-                    id: "live:\(item.key)",
-                    role: "bot",
-                    kind: "text",
-                    text: item.text,
-                    at: item.at,
-                    turnId: item.turnId,
-                    itemId: item.itemId,
-                    from: speakerResolver(item.botId)
+            if !shown.isEmpty {
+                rows.append(
+                    WireMessage(
+                        id: "live:\(item.key)",
+                        role: "bot",
+                        kind: "text",
+                        text: item.text,
+                        at: item.at,
+                        turnId: item.turnId,
+                        itemId: item.itemId,
+                        from: speakerResolver(item.botId)
+                    )
                 )
-            )
+            } else if !item.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !item.done {
+                let compact = item.thinking
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let preview = compact.count > 72 ? "…\(compact.suffix(72))" : compact
+                rows.append(
+                    WireMessage(
+                        id: "live:thinking:\(item.key)",
+                        role: "bot",
+                        kind: "thinking",
+                        text: preview,
+                        at: item.at,
+                        turnId: item.turnId,
+                        itemId: item.itemId,
+                        from: speakerResolver(item.botId)
+                    )
+                )
+            }
         }
         if remaining.count != state.items.count {
             state.items = remaining

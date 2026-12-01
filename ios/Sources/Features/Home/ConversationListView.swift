@@ -13,6 +13,7 @@ struct ConversationListView: View {
     @State private var showingConnectedApps = false
     @State private var showingSettings = false
     @State private var settingsGroupId: String?
+    @State private var modelSheetBotId: String?
 
     private enum FeedItem: Identifiable {
         case group(WireGroup, lastAt: Double)
@@ -236,6 +237,16 @@ struct ConversationListView: View {
             ) {
                 if let gid = settingsGroupId {
                     RoomSettingsView(groupId: gid)
+                }
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { modelSheetBotId != nil },
+                    set: { if !$0 { modelSheetBotId = nil } }
+                )
+            ) {
+                if let bid = modelSheetBotId {
+                    BotModelSheet(botId: bid)
                 }
             }
             .task {
@@ -469,6 +480,11 @@ struct ConversationListView: View {
                 } label: {
                     Label("标为已读", systemImage: "checkmark.circle")
                 }
+            }
+            Button {
+                modelSheetBotId = bot.id
+            } label: {
+                Label("切换模型与速度", systemImage: "slider.horizontal.3")
             }
             Button {
                 Task { await store.setHeroBot(bot.id) }

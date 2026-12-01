@@ -178,5 +178,19 @@ struct OpenMausBotCoreTests {
         let catJSON = #"{"configured":true,"cards":[{"slug":"gmail","label":"Gmail","blurb":"Search and send email","logo":null,"domain":"gmail.com","categories":["communication"]}]}"#
         let cat = try JSONDecoder().decode(ConnectorCatalogResponse.self, from: Data(catJSON.utf8))
         #expect(cat.cards.first?.slug == "gmail")
+
+        let instJSON = #"{"instances":[{"instanceId":"antigravity","displayName":"Google Gemini (Antigravity)","snapshot":{"state":"available"},"models":{"default":"gemini-4-neon","options":[{"id":"gemini-4-neon","label":"Gemini 4 Neon","variants":[{"id":"low","label":"Low"},{"id":"high","label":"High"}]}]},"capabilities":{"modelVariants":true}}]}"#
+        let instRes = try JSONDecoder().decode(InstancesResponse.self, from: Data(instJSON.utf8))
+        #expect(instRes.instances.first?.isAvailable == true)
+        #expect(instRes.instances.first?.models?.options.first?.variants?.count == 2)
+
+        let thinkEngine = ConcurrentLiveReplyEngine()
+        thinkEngine.apply(RuntimeEvent(eventId: "th-1", threadId: "t-think", turnId: "u1", botId: "b1", type: "content.delta", streamKind: "reasoning_text", delta: "正在分析"))
+        let thinkRows = thinkEngine.liveMessages(for: "t-think", transcript: []) { _ in MessageSpeaker(botId: "b1", name: "科研写作", color: "blue") }
+        #expect(thinkRows.first?.kind == "thinking")
+        thinkEngine.apply(RuntimeEvent(eventId: "th-2", threadId: "t-think", turnId: "u1", itemId: "m1", botId: "b1", type: "content.delta", streamKind: "assistant_text", delta: "完成"))
+        let textRows = thinkEngine.liveMessages(for: "t-think", transcript: []) { _ in MessageSpeaker(botId: "b1", name: "科研写作", color: "blue") }
+        #expect(textRows.first?.kind == "text")
+        #expect(textRows.first?.text == "完成")
     }
 }
