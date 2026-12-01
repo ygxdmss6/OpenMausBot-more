@@ -1,0 +1,139 @@
+name: Android Native Build & APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - ".github/workflows/android-build.yml"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "是否更新 android-latest 预发布版本（供安卓手机直装 APK）"
+        type: boolean
+        default: true
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: 编译与打包 Android 原生应用
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装并缓存 Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: 运行核心单元测试（JUnit）
+        working-directory: android
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: 准备通用开源发布签名（不含任何个人隐私信息）
+        working-directory: android
+        run: |
+          mkdir -p build-sign
+          keytool -genkeypair -v \
+            -keystore build-sign/openmausbot-release.jks \
+            -storepass openmausbot-public \
+            -keypass openmausbot-public \
+            -alias openmausbot \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=OpenMausBot, OU=Mobile, O=OpenMausBot, L=Internet, ST=Open, C=US"
+
+      - name: 编译 Android Release APK
+        working-directory: android
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/build-sign/openmausbot-release.jks
+          ANDROID_KEYSTORE_PASSWORD: openmausbot-public
+          ANDROID_KEY_ALIAS: openmausbot
+          ANDROID_KEY_PASSWORD: openmausbot-public
+        run: |
+          gradle assembleRelease \
+            -PAPP_VERSION_CODE="${BUILD_NUMBER}" \
+            -PAPP_VERSION_NAME="1.0.${BUILD_NUMBER}" \
+            --stacktrace
+
+      - name: 校验 APK 签名与打包发布产物
+        working-directory: android
+        run: |
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_SRC"
+          mkdir -p build-out
+          cp "$APK_SRC" build-out/OpenMausBot-android.apk
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs build-out/OpenMausBot-android.apk
+          fi
+          (cd build-out && sha256sum OpenMausBot-android.apk > OpenMausBot-android.apk.sha256)
+          ls -lh build-out/OpenMausBot-android.apk
+          cat build-out/OpenMausBot-android.apk.sha256
+
+      - name: 上传构建产物（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMausBot-Android-build-${{ github.run_number }}
+          path: |
+            android/build-out/OpenMausBot-android.apk
+            android/build-out/OpenMausBot-android.apk.sha256
+          retention-days: 30
+
+      - name: 发布至 android-latest 版本（安卓手机直链下载安装）
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          COMMIT_SHORT=$(git rev-parse --short HEAD)
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          APK_SHA=$(awk '{print $1}' android/build-out/OpenMausBot-android.apk.sha256)
+          NOTES=$(cat <<EOF
+          纯原生 Kotlin + Jetpack Compose 安卓客户端自动构建产物（版本 \`1.0.${BUILD_NUMBER}\`，提交 \`${COMMIT_SHORT}\`）。
+
+          - 变更说明：${COMMIT_MSG}
+          - SHA-256：\`${APK_SHA}\`
+          - 安装方式：直接在安卓手机浏览器下载下方 \`OpenMausBot-android.apk\` 点击安装即可（支持 Android 8.0+，无需谷歌服务）。
+          EOF
+          )
+
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release edit android-latest \
+              --title "OpenMausBot Android 最新构建 (1.0.${BUILD_NUMBER})" \
+              --notes "$NOTES" \
+              --prerelease \
+              --target "$GITHUB_SHA"
+            gh release upload android-latest \
+              android/build-out/OpenMausBot-android.apk \
+              android/build-out/OpenMausBot-android.apk.sha256 \
+              --clobber
+          else
+            gh release create android-latest \
+              android/build-out/OpenMausBot-android.apk \
+              android/build-out/OpenMausBot-android.apk.sha256 \
+              --title "OpenMausBot Android 最新构建 (1.0.${BUILD_NUMBER})" \
+              --notes "$NOTES" \
+              --prerelease \
+              --target "$GITHUB_SHA"
+          fi

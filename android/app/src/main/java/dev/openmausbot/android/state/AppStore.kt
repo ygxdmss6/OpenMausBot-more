@@ -1,0 +1,1045 @@
+package dev.openmausbot.android.state
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.os.Build
+import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.openmausbot.android.core.models.*
+import dev.openmausbot.android.core.network.APIClient
+import dev.openmausbot.android.core.network.GroupPatchPayload
+import dev.openmausbot.android.core.network.OpenMausBotApiException
+import dev.openmausbot.android.core.pairing.PairingInvite
+import dev.openmausbot.android.core.state.ConcurrentLiveReplyEngine
+import dev.openmausbot.android.core.text.AttachmentMarkup
+import dev.openmausbot.android.core.text.ParsedInlineAttachment
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+enum class AppAppearance(val wireName: String, val label: String) {
+    SYSTEM("system", "跟随系统"),
+    DAYLIGHT("daylight", "浅色（Daylight）"),
+    MIDNIGHT("midnight", "午夜（Midnight）");
+
+    companion object {
+        fun fromWire(raw: String?): AppAppearance =
+            entries.firstOrNull { it.wireName == raw } ?: SYSTEM
+    }
+}
+
+sealed interface ConnectionState {
+    data object Disconnected : ConnectionState
+    data object Connecting : ConnectionState
+    data object Connected : ConnectionState
+    data class Reconnecting(val reason: String? = null) : ConnectionState
+}
+
+sealed interface ChatTarget {
+    val id: String
+
+    data class Bot(val botId: String) : ChatTarget {
+        override val id: String get() = "bot:$botId"
+    }
+
+    data class Group(val groupId: String) : ChatTarget {
+        override val id: String get() = "group:$groupId"
+    }
+}
+
+/**
+ * 全局应用状态中心（1:1 复刻 iOS `AppStore.swift`）：
+ * 负责多服务器配对与局域网竞速直连、SSE 逐字节实时事件流、发消息防断流保底同步、
+ * 多 Bot 真并发流式气泡、换模型与全员提速、关联应用 OAuth 与图片/语音缓存。
+ */
+class AppStore(context: Context) {
+    private val appContext = context.applicationContext
+    private val vault = LocalVault(appContext)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // MARK: - 持久化配置
+    var profiles by mutableStateOf<List<ServerProfile>>(emptyList())
+        private set
+    var activeProfileId by mutableStateOf<String?>(null)
+        private set
+    var appearance by mutableStateOf(AppAppearance.SYSTEM)
+        private set
+    var preferredHeroBotId by mutableStateOf<String?>(null)
+        private set
+    var localMascotShapes by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
+    // MARK: - 业务状态
+    var connectionState by mutableStateOf<ConnectionState>(ConnectionState.Disconnected)
+        private set
+    var bots by mutableStateOf<List<WireBot>>(emptyList())
+        private set
+    var groups by mutableStateOf<List<WireGroup>>(emptyList())
+        private set
+    var sections by mutableStateOf<List<String>>(emptyList())
+        private set
+    var instances by mutableStateOf<List<WireInstance>>(emptyList())
+        private set
+    var loadingInstances by mutableStateOf(false)
+        private set
+    var activeEndpointUrl by mutableStateOf<String?>(null)
+        private set
+    var activeEndpointRttMs by mutableStateOf<Int?>(null)
+        private set
+    var pendingThinkingThreads by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var messagesByThread by mutableStateOf<Map<String, List<WireMessage>>>(emptyMap())
+        private set
+    var hasMoreByThread by mutableStateOf<Map<String, Boolean>>(emptyMap())
+        private set
+    var loadingOlderThreads by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var liveRevision by mutableIntStateOf(0)
+        private set
+
+    // MARK: - 关联应用（Connectors / MCP）
+    var connectorCatalog by mutableStateOf<List<ToolkitCard>>(emptyList())
+        private set
+    var connectorStates by mutableStateOf<Map<String, ConnectorServiceState>>(emptyMap())
+        private set
+    var connectorSuggestions by mutableStateOf<List<ToolkitCard>>(emptyList())
+        private set
+    var mcpServers by mutableStateOf<List<MCPServerSummary>>(emptyList())
+        private set
+    var connectorsConfigured by mutableStateOf(true)
+        private set
+    var loadingConnectors by mutableStateOf(false)
+        private set
+
+    var pendingInvite by mutableStateOf<PairingInvite?>(null)
+    var bannerError by mutableStateOf<String?>(null)
+    var speakingMessageId by mutableStateOf<String?>(null)
+        private set
+
+    private var apiClient: APIClient? = null
+    private val liveEngine = ConcurrentLiveReplyEngine()
+    private var sseJob: Job? = null
+    private var liveFlushJob: Job? = null
+    private var sseCursor: String? = null
+    private var mediaPlayer: MediaPlayer? = null
+
+    private val imageCache = LruCache<String, Bitmap>(120)
+    private val inFlightImages = HashMap<String, Deferred<Bitmap?>>()
+
+    val activeProfile: ServerProfile?
+        get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+
+    val isPaired: Boolean
+        get() {
+            val profile = activeProfile ?: return false
+            return !vault.loadToken(profile.id).isNullOrEmpty()
+        }
+
+    val heroBot: WireBot?
+        get() = preferredHeroBotId?.let { id -> bots.firstOrNull { it.id == id } }
+            ?: bots.firstOrNull { it.pinned == true }
+            ?: bots.firstOrNull()
+
+    val connectedAppsCount: Int
+        get() {
+            val c = connectorStates.values.count { it.connected }
+            val m = mcpServers.count { it.connected == true || it.status.equals("connected", ignoreCase = true) }
+            return c + m
+        }
+
+    val availableInstances: List<WireInstance>
+        get() {
+            val ready = instances.filter { it.isAvailable }
+            return ready.ifEmpty { instances }
+        }
+
+    init {
+        profiles = vault.loadProfiles()
+        activeProfileId = vault.loadActiveProfileId() ?: profiles.firstOrNull()?.id
+        appearance = AppAppearance.fromWire(vault.loadAppearance())
+        preferredHeroBotId = vault.loadHeroBotId()
+        localMascotShapes = vault.loadLocalShapes()
+    }
+
+    fun updateAppearance(next: AppAppearance) {
+        appearance = next
+        vault.saveAppearance(next.wireName)
+    }
+
+    fun localMascotShape(botId: String): String? = localMascotShapes[botId]
+
+    fun saveLocalMascotShape(shapeId: String, botId: String) {
+        val updated = localMascotShapes.toMutableMap().apply { put(botId, shapeId) }
+        localMascotShapes = updated
+        vault.saveLocalShapes(updated)
+    }
+
+    fun otherUnreadCount(excluding: ChatTarget): Int {
+        var total = 0
+        for (g in groups) {
+            if (g.dm == true || !g.unread) continue
+            if (excluding is ChatTarget.Group && excluding.groupId == g.id) continue
+            total++
+        }
+        for (b in bots) {
+            if (!b.unread) continue
+            if (excluding is ChatTarget.Bot && excluding.botId == b.id) continue
+            total++
+        }
+        return total
+    }
+
+    fun lastActivityTimestamp(target: ChatTarget): Double = when (target) {
+        is ChatTarget.Bot -> {
+            val bot = bots.firstOrNull { it.id == target.botId }
+            if (bot == null) 0.0 else {
+                messagesByThread[bot.threadId]?.lastOrNull { it.kind == "text" || it.kind == "options" }?.at
+                    ?: bot.tasks?.mapNotNull { it.updatedAt }?.maxOrNull()
+                    ?: 0.0
+            }
+        }
+        is ChatTarget.Group -> {
+            val group = groups.firstOrNull { it.id == target.groupId }
+            if (group == null) 0.0 else {
+                messagesByThread[group.threadId]?.lastOrNull { it.kind == "text" || it.kind == "options" }?.at
+                    ?: group.tasks?.mapNotNull { it.updatedAt }?.maxOrNull()
+                    ?: group.createdAt
+                    ?: 0.0
+            }
+        }
+    }
+
+    // MARK: - 生命周期
+
+    fun bootstrap() {
+        val profile = activeProfile
+        val token = profile?.let { vault.loadToken(it.id) }
+        if (profile == null || token.isNullOrEmpty()) {
+            connectionState = ConnectionState.Disconnected
+            return
+        }
+        scope.launch { connect(profile, token) }
+    }
+
+    fun handleIncomingUri(rawUri: String) {
+        PairingInvite.parse(rawUri)?.let { pendingInvite = it }
+    }
+
+    fun onAppForeground() {
+        if (!isPaired) return
+        scope.launch {
+            if (apiClient == null) {
+                val p = activeProfile ?: return@launch
+                val t = vault.loadToken(p.id) ?: return@launch
+                connect(p, t)
+            } else {
+                if (sseJob?.isActive != true) {
+                    startEventStreamLoop()
+                }
+                runCatching { refreshSnapshot() }
+            }
+        }
+    }
+
+    fun onAppBackground() {
+        sseJob?.cancel()
+        sseJob = null
+    }
+
+    // MARK: - 配对与服务器切换
+
+    suspend fun pair(baseUrl: String, fallbackUrls: List<String> = emptyList(), code: String, name: String? = null) {
+        val candidates = (listOf(baseUrl) + fallbackUrls).distinct()
+        val chosen = APIClient.selectReachableUrl(candidates) ?: baseUrl
+        val client = APIClient(chosen)
+        val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" }
+        val response = client.pair(code.trim(), deviceName)
+
+        val hostName = runCatching { java.net.URI(chosen).host }.getOrNull() ?: "OpenMausBot"
+        val profileName = name?.trim()?.takeIf { it.isNotEmpty() } ?: response.serverName ?: hostName
+        val profile = ServerProfile(
+            id = UUID.randomUUID().toString(),
+            name = profileName,
+            baseURL = chosen,
+            fallbackURLs = candidates.filter { !it.equals(chosen, ignoreCase = true) },
+            deviceId = response.device?.id,
+        )
+        vault.saveToken(profile.id, response.token)
+
+        val nextProfiles = listOf(profile) + profiles.filterNot { it.baseURL.equals(profile.baseURL, ignoreCase = true) }
+        profiles = nextProfiles
+        activeProfileId = profile.id
+        vault.saveProfiles(nextProfiles)
+        vault.saveActiveProfileId(profile.id)
+        pendingInvite = null
+
+        connect(profile, response.token)
+    }
+
+    suspend fun switchServer(profile: ServerProfile) {
+        val token = vault.loadToken(profile.id) ?: return
+        activeProfileId = profile.id
+        vault.saveActiveProfileId(profile.id)
+        sseCursor = null
+        liveEngine.reset()
+        messagesByThread = emptyMap()
+        connect(profile, token)
+    }
+
+    fun signOutCurrentServer() {
+        sseJob?.cancel()
+        sseJob = null
+        sseCursor = null
+        activeProfile?.let { cur ->
+            vault.deleteToken(cur.id)
+            val next = profiles.filterNot { it.id == cur.id }
+            profiles = next
+            activeProfileId = next.firstOrNull()?.id
+            vault.saveProfiles(next)
+            vault.saveActiveProfileId(activeProfileId)
+        }
+        apiClient = null
+        activeEndpointUrl = null
+        activeEndpointRttMs = null
+        bots = emptyList()
+        groups = emptyList()
+        messagesByThread = emptyMap()
+        hasMoreByThread = emptyMap()
+        liveEngine.reset()
+        connectionState = ConnectionState.Disconnected
+    }
+
+    suspend fun addFallbackEndpoint(rawAddress: String) {
+        val normalized = PairingInvite.normalizeServerUrl(rawAddress) ?: throw OpenMausBotApiException.InvalidUrl()
+        val cur = activeProfile ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val token = vault.loadToken(cur.id) ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        if (!cur.baseURL.equals(normalized, ignoreCase = true)) {
+            val nextFallbacks = listOf(normalized) + cur.fallbackURLs.filterNot { it.equals(normalized, ignoreCase = true) }
+            val updated = cur.copy(fallbackURLs = nextFallbacks)
+            val nextProfiles = profiles.map { if (it.id == cur.id) updated else it }
+            profiles = nextProfiles
+            vault.saveProfiles(nextProfiles)
+            connect(updated, token)
+        } else {
+            connect(cur, token)
+        }
+    }
+
+    fun removeFallbackEndpoint(url: String) {
+        val cur = activeProfile ?: return
+        val updated = cur.copy(fallbackURLs = cur.fallbackURLs.filterNot { it == url })
+        val nextProfiles = profiles.map { if (it.id == cur.id) updated else it }
+        profiles = nextProfiles
+        vault.saveProfiles(nextProfiles)
+    }
+
+    suspend fun reselectFastestEndpoint() {
+        val cur = activeProfile ?: return
+        val token = vault.loadToken(cur.id) ?: return
+        connect(cur, token)
+    }
+
+    // MARK: - 连接与实时 SSE 事件流
+
+    private suspend fun connect(profile: ServerProfile, token: String) {
+        sseJob?.cancel()
+        sseJob = null
+        connectionState = ConnectionState.Connecting
+
+        val chosen = APIClient.selectReachableUrl(profile.allCandidateUrls) ?: profile.baseURL
+        val client = APIClient(chosen, token)
+        apiClient = client
+        activeEndpointUrl = chosen
+        activeEndpointRttMs = client.measureHealthRttMs()
+
+        try {
+            refreshSnapshot()
+            startEventStreamLoop()
+            scope.launch { loadInstances() }
+        } catch (e: OpenMausBotApiException.Unauthorized) {
+            bannerError = e.message
+            connectionState = ConnectionState.Disconnected
+        } catch (e: Throwable) {
+            bannerError = e.localizedMessage ?: "连接失败"
+            connectionState = ConnectionState.Reconnecting(e.localizedMessage)
+            startEventStreamLoop()
+        }
+    }
+
+    suspend fun refreshSnapshot() {
+        val client = apiClient ?: return
+        val snap = client.fetchBotsAndGroups(messagesLimit = 40, tail = 1)
+        bots = snap.bots.filter { it.hidden != true }
+        groups = snap.groups
+        sections = snap.sections.orEmpty()
+        for (bot in bots) {
+            bot.messages?.let { mergeTranscript(bot.threadId, it, bot.hasMore) }
+        }
+        for (group in groups) {
+            group.messages?.let { mergeTranscript(group.threadId, it, group.hasMore) }
+        }
+        connectionState = ConnectionState.Connected
+        bannerError = null
+        liveRevision++
+    }
+
+    private fun startEventStreamLoop() {
+        sseJob?.cancel()
+        sseJob = scope.launch {
+            var backoffMs = 1000L
+            while (isActive) {
+                val client = apiClient ?: return@launch
+                try {
+                    client.openEventStream(sseCursor).collect { envelope ->
+                        backoffMs = 1000L
+                        if (!envelope.id.isNullOrEmpty()) {
+                            sseCursor = envelope.id
+                        }
+                        handleFrame(envelope.frame)
+                    }
+                    if (isActive) {
+                        connectionState = ConnectionState.Reconnecting("连接中断，正在重连…")
+                        delay(backoffMs)
+                        backoffMs = (backoffMs * 2).coerceAtMost(12_000L)
+                    }
+                } catch (e: OpenMausBotApiException.Unauthorized) {
+                    bannerError = e.message
+                    connectionState = ConnectionState.Disconnected
+                    return@launch
+                } catch (e: Throwable) {
+                    if (!isActive) break
+                    connectionState = ConnectionState.Reconnecting("网络波动，重连中…")
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2).coerceAtMost(12_000L)
+                }
+            }
+        }
+    }
+
+    private suspend fun handleFrame(frame: ServerFrame) {
+        when (frame) {
+            is ServerFrame.Hello -> {
+                if (frame.cursor.isNotEmpty()) sseCursor = frame.cursor
+                connectionState = ConnectionState.Connected
+                bannerError = null
+                if (!frame.resumed) {
+                    liveEngine.markStreamGap()
+                    liveRevision++
+                    runCatching { refreshSnapshot() }
+                }
+            }
+            is ServerFrame.Message -> {
+                if (!frame.message.isUser) {
+                    pendingThinkingThreads = pendingThinkingThreads - frame.threadId
+                }
+                liveEngine.noteSavedMessage(frame.threadId, frame.message)
+                appendOrReplaceMessage(frame.threadId, frame.message)
+                liveRevision++
+            }
+            is ServerFrame.MessagePatch -> {
+                appendOrReplaceMessage(frame.threadId, frame.message)
+                liveRevision++
+            }
+            is ServerFrame.Bot -> {
+                val updated = frame.bot
+                if (updated.hidden == true) {
+                    bots = bots.filterNot { it.id == updated.id }
+                    return
+                }
+                bots = if (bots.any { it.id == updated.id }) {
+                    bots.map { if (it.id == updated.id) updated else it }
+                } else {
+                    listOf(updated) + bots
+                }
+                updated.messages?.let { mergeTranscript(updated.threadId, it, updated.hasMore) }
+            }
+            is ServerFrame.BotDeleted -> {
+                bots = bots.filterNot { it.id == frame.botId }
+            }
+            is ServerFrame.Group -> {
+                val updated = frame.group
+                groups = if (groups.any { it.id == updated.id }) {
+                    groups.map { if (it.id == updated.id) updated else it }
+                } else {
+                    listOf(updated) + groups
+                }
+                updated.messages?.let { mergeTranscript(updated.threadId, it, updated.hasMore) }
+            }
+            is ServerFrame.GroupDeleted -> {
+                groups = groups.filterNot { it.id == frame.groupId }
+            }
+            is ServerFrame.Sections -> sections = frame.sections
+            is ServerFrame.BotsOrder -> {
+                val order = frame.botIds.withIndex().associate { (idx, id) -> id to idx }
+                bots = bots.sortedBy { order[it.id] ?: Int.MAX_VALUE }
+            }
+            is ServerFrame.GroupsOrder -> {
+                val order = frame.groupIds.withIndex().associate { (idx, id) -> id to idx }
+                groups = groups.sortedBy { order[it.id] ?: Int.MAX_VALUE }
+            }
+            is ServerFrame.Runtime -> {
+                val event = frame.event
+                liveEngine.apply(event)
+                if (event.type == "content.delta") {
+                    pendingThinkingThreads = pendingThinkingThreads - event.threadId
+                    scheduleLiveFlush()
+                } else {
+                    if (event.type == "turn.completed" || event.type == "runtime.error" || event.type == "session.exited") {
+                        pendingThinkingThreads = pendingThinkingThreads - event.threadId
+                    }
+                    liveRevision++
+                }
+            }
+            is ServerFrame.Unknown -> Unit
+        }
+    }
+
+    private fun scheduleLiveFlush() {
+        if (liveFlushJob?.isActive == true) return
+        liveFlushJob = scope.launch {
+            delay(50L)
+            liveFlushJob = null
+            liveRevision++
+        }
+    }
+
+    // MARK: - 聊天读写与防断流同步
+
+    fun displayedMessages(target: ChatTarget): List<WireMessage> {
+        // 读取 liveRevision 确保 Compose 订阅流式更新
+        val rev = liveRevision
+        if (rev < 0) return emptyList()
+
+        val threadId: String
+        val resolver: (String?) -> MessageSpeaker?
+        when (target) {
+            is ChatTarget.Bot -> {
+                val bot = bots.firstOrNull { it.id == target.botId } ?: return emptyList()
+                threadId = bot.threadId
+                resolver = { MessageSpeaker(bot.id, bot.name, bot.color) }
+            }
+            is ChatTarget.Group -> {
+                val group = groups.firstOrNull { it.id == target.groupId } ?: return emptyList()
+                threadId = group.threadId
+                val map = bots.associateBy { it.id }
+                resolver = { botId ->
+                    val id = botId ?: group.busyBotId
+                    id?.let { map[it] }?.let { MessageSpeaker(it.id, it.name, it.color) }
+                }
+            }
+        }
+        val saved = messagesByThread[threadId].orEmpty()
+        val live = liveEngine.liveMessages(threadId, saved, resolver)
+        return saved + live
+    }
+
+    suspend fun ensureThreadLoaded(threadId: String) {
+        val client = apiClient ?: return
+        runCatching { client.fetchThreadMessages(threadId, limit = 40) }.getOrNull()?.let { page ->
+            mergeTranscript(threadId, page.messages, page.hasMore)
+            liveRevision++
+        }
+    }
+
+    suspend fun loadOlderMessages(threadId: String) {
+        val client = apiClient ?: return
+        if (hasMoreByThread[threadId] != true || loadingOlderThreads.contains(threadId)) return
+        val oldestId = messagesByThread[threadId]?.firstOrNull()?.id ?: return
+        loadingOlderThreads = loadingOlderThreads + threadId
+        try {
+            val page = client.fetchThreadMessages(threadId, before = oldestId, limit = 40)
+            val existing = messagesByThread[threadId].orEmpty()
+            val existingIds = existing.mapTo(HashSet()) { it.id }
+            val prepended = page.messages.filterNot { existingIds.contains(it.id) }
+            messagesByThread = messagesByThread + (threadId to (prepended + existing))
+            hasMoreByThread = hasMoreByThread + (threadId to (page.hasMore == true))
+        } catch (e: Throwable) {
+            bannerError = e.localizedMessage
+        } finally {
+            loadingOlderThreads = loadingOlderThreads - threadId
+        }
+    }
+
+    suspend fun sendMessage(
+        target: ChatTarget,
+        text: String,
+        attachments: List<ParsedInlineAttachment> = emptyList(),
+        replyToId: String? = null,
+        mentions: List<String>? = null,
+    ) {
+        val client = apiClient ?: return
+        val fullText = AttachmentMarkup.compose(text, attachments)
+        if (fullText.isEmpty()) return
+
+        val sendId = UUID.randomUUID().toString()
+        val nowMs = System.currentTimeMillis().toDouble()
+
+        when (target) {
+            is ChatTarget.Bot -> {
+                val bot = bots.firstOrNull { it.id == target.botId } ?: return
+                val threadId = bot.threadId
+                val optimistic = WireMessage(
+                    id = "optimistic-$sendId",
+                    role = "user",
+                    kind = "text",
+                    text = fullText,
+                    at = nowMs,
+                    replyToId = replyToId,
+                    sendId = sendId,
+                )
+                appendOrReplaceMessage(threadId, optimistic)
+                pendingThinkingThreads = pendingThinkingThreads + threadId
+                try {
+                    val receipt = client.sendBotMessage(bot.id, threadId, fullText, sendId, replyToId)
+                    receipt.message?.let { appendOrReplaceMessage(threadId, it) }
+                    scheduleReplySyncFallback(threadId, nowMs)
+                } catch (e: Throwable) {
+                    pendingThinkingThreads = pendingThinkingThreads - threadId
+                    removeMessage(threadId, optimistic.id)
+                    bannerError = e.localizedMessage ?: "发送失败"
+                }
+            }
+            is ChatTarget.Group -> {
+                val group = groups.firstOrNull { it.id == target.groupId } ?: return
+                val threadId = group.threadId
+                val optimistic = WireMessage(
+                    id = "optimistic-$sendId",
+                    role = "user",
+                    kind = "text",
+                    text = fullText,
+                    at = nowMs,
+                    replyToId = replyToId,
+                    sendId = sendId,
+                )
+                appendOrReplaceMessage(threadId, optimistic)
+                pendingThinkingThreads = pendingThinkingThreads + threadId
+                try {
+                    val receipt = client.sendGroupMessage(group.id, threadId, fullText, sendId, replyToId, mentions)
+                    receipt.message?.let { appendOrReplaceMessage(threadId, it) }
+                    scheduleReplySyncFallback(threadId, nowMs)
+                } catch (e: Throwable) {
+                    pendingThinkingThreads = pendingThinkingThreads - threadId
+                    removeMessage(threadId, optimistic.id)
+                    bannerError = e.localizedMessage ?: "发送失败"
+                }
+            }
+        }
+    }
+
+    private fun scheduleReplySyncFallback(threadId: String, sentAfterMs: Double) {
+        scope.launch {
+            for (delaySec in listOf(4L, 10L, 20L)) {
+                delay(delaySec * 1000L)
+                val client = apiClient ?: return@launch
+                val alreadyReplied = messagesByThread[threadId].orEmpty().any {
+                    !it.isUser && it.kind == "text" && it.at >= sentAfterMs - 1000.0
+                }
+                if (alreadyReplied && !pendingThinkingThreads.contains(threadId)) return@launch
+                val page = runCatching { client.fetchThreadMessages(threadId, limit = 40) }.getOrNull() ?: continue
+                mergeTranscript(threadId, page.messages, page.hasMore)
+                val arrived = page.messages.any { !it.isUser && it.kind == "text" && it.at >= sentAfterMs - 1000.0 }
+                if (arrived) {
+                    pendingThinkingThreads = pendingThinkingThreads - threadId
+                    liveRevision++
+                    return@launch
+                }
+            }
+        }
+    }
+
+    suspend fun stopWorking(target: ChatTarget) {
+        val client = apiClient ?: return
+        runCatching {
+            when (target) {
+                is ChatTarget.Bot -> {
+                    val bot = bots.firstOrNull { it.id == target.botId } ?: return
+                    pendingThinkingThreads = pendingThinkingThreads - bot.threadId
+                    liveEngine.stop(bot.threadId)
+                    liveRevision++
+                    client.interruptBot(bot.id, bot.threadId)
+                }
+                is ChatTarget.Group -> {
+                    val group = groups.firstOrNull { it.id == target.groupId } ?: return
+                    pendingThinkingThreads = pendingThinkingThreads - group.threadId
+                    liveEngine.stop(group.threadId)
+                    liveRevision++
+                    client.interruptGroup(group.id, group.threadId)
+                }
+            }
+        }.onFailure { bannerError = it.localizedMessage }
+    }
+
+    suspend fun markRead(target: ChatTarget) {
+        val client = apiClient ?: return
+        when (target) {
+            is ChatTarget.Bot -> {
+                val bot = bots.firstOrNull { it.id == target.botId } ?: return
+                if (!bot.unread) return
+                runCatching { client.markBotRead(bot.id, bot.threadId) }
+            }
+            is ChatTarget.Group -> {
+                val group = groups.firstOrNull { it.id == target.groupId } ?: return
+                if (!group.unread) return
+                runCatching { client.markGroupRead(group.id, group.threadId) }
+            }
+        }
+    }
+
+    suspend fun respondToCard(threadId: String, requestId: String, behavior: String, message: String? = null, always: Boolean = false) {
+        val client = apiClient ?: return
+        runCatching { client.respondToRequest(threadId, requestId, behavior, message, always) }
+            .onFailure { bannerError = it.localizedMessage }
+    }
+
+    suspend fun toggleReaction(threadId: String, messageId: String, emoji: String) {
+        val client = apiClient ?: return
+        runCatching { client.toggleReaction(threadId, messageId, emoji) }
+            .onFailure { bannerError = it.localizedMessage }
+    }
+
+    // MARK: - Bot 创建、主角置顶、换模型与全员提速
+
+    suspend fun setHeroBot(botId: String) {
+        preferredHeroBotId = botId
+        vault.saveHeroBotId(botId)
+        val client = apiClient ?: return
+        runCatching { client.patchBotPinned(botId, true) }.getOrNull()?.let { updated ->
+            bots = bots.map { if (it.id == updated.id) updated else it }
+        }
+    }
+
+    suspend fun createBot(
+        name: String,
+        color: MausColor,
+        mascotBody: String,
+        localShapeId: String,
+        mascotBodyColor: String,
+        mascotFaceColor: String?,
+    ): WireBot {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val created = client.createBot(name, color, mascotBody, mascotBodyColor, mascotFaceColor)
+        saveLocalMascotShape(localShapeId, created.id)
+        if (bots.none { it.id == created.id }) {
+            bots = listOf(created) + bots
+        }
+        return created
+    }
+
+    suspend fun loadInstances(fresh: Boolean = false) {
+        val client = apiClient ?: return
+        loadingInstances = true
+        try {
+            runCatching { client.fetchInstances(fresh) }.getOrNull()?.let { instances = it }
+        } finally {
+            loadingInstances = false
+        }
+    }
+
+    suspend fun updateBotModel(botId: String, selection: ModelSelection) {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val threadId = bots.firstOrNull { it.id == botId }?.threadId
+        val updated = client.setBotModel(botId, selection, threadId)
+        bots = if (updated != null) {
+            bots.map { if (it.id == updated.id) updated else it }
+        } else {
+            bots.map { if (it.id == botId) it.copy(modelSelection = selection) else it }
+        }
+    }
+
+    fun recommendedFastSelection(bot: WireBot, targetLevel: String = "medium"): ModelSelection? {
+        val current = bot.modelSelection ?: return null
+        val inst = instances.firstOrNull { it.instanceId == current.instanceId }
+        val options = inst?.models?.options.orEmpty()
+        val fastId = if (current.model.endsWith("+priority")) current.model else "${current.model}+priority"
+        val matchedFast = options.firstOrNull { it.id == fastId }
+        val chosenOption = matchedFast ?: options.firstOrNull { it.id == current.model }
+        val nextModelId = matchedFast?.id ?: current.model
+
+        val variants = chosenOption?.variants.orEmpty()
+        if (variants.isNotEmpty()) {
+            val picked = variants.firstOrNull { it.id == targetLevel }?.id
+                ?: variants.firstOrNull { it.id == "medium" }?.id
+                ?: variants.first().id
+            return ModelSelection(current.instanceId, nextModelId, effort = null, variant = picked)
+        }
+
+        val efforts = chosenOption?.effortLevels ?: inst?.capabilities?.effortLevels.orEmpty()
+        if (efforts.isNotEmpty()) {
+            val picked = efforts.firstOrNull { it == targetLevel }
+                ?: efforts.firstOrNull { it == "medium" }
+                ?: efforts.first()
+            return ModelSelection(current.instanceId, nextModelId, effort = picked, variant = null)
+        }
+
+        return ModelSelection(
+            current.instanceId,
+            nextModelId,
+            effort = if (current.effort != null) targetLevel else null,
+            variant = if (current.variant != null) targetLevel else null,
+        )
+    }
+
+    suspend fun applyFastSpeedToAllBots(targetLevel: String = "medium"): Int {
+        if (instances.isEmpty()) loadInstances()
+        var count = 0
+        for (bot in bots) {
+            val fast = recommendedFastSelection(bot, targetLevel) ?: continue
+            if (fast == bot.modelSelection) continue
+            if (runCatching { updateBotModel(bot.id, fast) }.isSuccess) {
+                count++
+            }
+        }
+        return count
+    }
+
+    fun displayModelBadge(bot: WireBot): String {
+        val sel = bot.modelSelection ?: return "选择模型"
+        val inst = instances.firstOrNull { it.instanceId == sel.instanceId }
+        val label = inst?.models?.options?.firstOrNull { it.id == sel.model }?.label ?: sel.model
+        val levelRaw = sel.variant ?: sel.effort
+        return if (!levelRaw.isNullOrEmpty()) "$label · ${speedLabel(levelRaw)}" else label
+    }
+
+    // MARK: - 群设置、建群、连接器
+
+    suspend fun uploadImageBytes(bytes: ByteArray, mime: String = "image/jpeg"): UploadedAttachment {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.uploadImage(bytes, mime)
+    }
+
+    suspend fun updateGroup(groupId: String, patch: GroupPatchPayload) {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        client.patchGroup(groupId, patch)?.let { updated ->
+            groups = groups.map { if (it.id == updated.id) updated else it }
+        }
+    }
+
+    suspend fun createGroup(
+        name: String,
+        memberIds: List<String>,
+        avatarUrl: String?,
+        defaultResponder: GroupDefaultResponder,
+    ): WireGroup? {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val created = client.createGroup(name, memberIds, avatarUrl, defaultResponder)
+        if (created != null && groups.none { it.id == created.id }) {
+            groups = listOf(created) + groups
+        }
+        return created
+    }
+
+    suspend fun switchGroupTask(groupId: String, threadId: String) {
+        val client = apiClient ?: return
+        runCatching { client.switchGroupTask(groupId, threadId) }.getOrNull()?.let { updated ->
+            groups = groups.map { if (it.id == updated.id) updated else it }
+            updated.messages?.let { mergeTranscript(updated.threadId, it, updated.hasMore) }
+        }
+    }
+
+    suspend fun setGroupHold(groupId: String, botId: String, held: Boolean) {
+        val client = apiClient ?: return
+        runCatching { client.setGroupHold(groupId, botId, held) }.getOrNull()?.let { updated ->
+            groups = groups.map { if (it.id == updated.id) updated else it }
+        }
+    }
+
+    suspend fun loadConnectors(fresh: Boolean = false) {
+        val client = apiClient ?: return
+        loadingConnectors = true
+        try {
+            val catDef = scope.async { runCatching { client.fetchConnectorCatalog() }.getOrNull() }
+            val connDef = scope.async { runCatching { client.fetchConnectedConnectors(fresh) }.getOrNull() }
+            val sugDef = scope.async { runCatching { client.fetchConnectorSuggestions() }.getOrNull() }
+            val mcpDef = scope.async { runCatching { client.fetchMCPServers() }.getOrNull() }
+
+            catDef.await()?.let {
+                connectorCatalog = it.cards
+                connectorsConfigured = it.configured ?: true
+            }
+            connDef.await()?.let {
+                connectorStates = it.services
+                it.configured?.let { cfg -> connectorsConfigured = cfg }
+            }
+            sugDef.await()?.cards?.let { connectorSuggestions = it }
+            mcpDef.await()?.let { mcpServers = it }
+        } finally {
+            loadingConnectors = false
+        }
+    }
+
+    suspend fun startAuthorizeConnector(slug: String): String? {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val res = client.authorizeConnector(slug)
+        if (!res.url.isNullOrEmpty()) return res.url
+        if (!res.error.isNullOrEmpty()) throw OpenMausBotApiException.ServerError(400, res.error)
+        return null
+    }
+
+    suspend fun disconnectConnector(slug: String, accountId: String? = null) {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        client.disconnectConnector(slug, accountId)
+        loadConnectors(fresh = true)
+    }
+
+    // MARK: - 带鉴权图片缓存与语音播放
+
+    fun clearImageCache() {
+        imageCache.evictAll()
+    }
+
+    suspend fun loadBitmap(path: String): Bitmap? {
+        imageCache.get(path)?.let { return it }
+        inFlightImages[path]?.let { return it.await() }
+        val client = apiClient ?: return null
+        val deferred = scope.async(Dispatchers.IO) {
+            runCatching {
+                val bytes = client.fetchAuthenticatedBytes(path)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+        }
+        inFlightImages[path] = deferred
+        val bmp = deferred.await()
+        inFlightImages.remove(path)
+        if (bmp != null) imageCache.put(path, bmp)
+        return bmp
+    }
+
+    suspend fun toggleSpeak(messageId: String, text: String, botId: String? = null, voiceId: String? = null) {
+        if (speakingMessageId == messageId) {
+            stopAudioPlayback()
+            return
+        }
+        val client = apiClient ?: return
+        speakingMessageId = messageId
+        try {
+            val bytes = client.speakText(text, botId, voiceId)
+            playAudioBytes(bytes, messageId)
+        } catch (e: Throwable) {
+            speakingMessageId = null
+            bannerError = "语音朗读暂不可用：${e.localizedMessage ?: "未知错误"}"
+        }
+    }
+
+    suspend fun playAttachmentAudio(path: String, messageId: String) {
+        if (speakingMessageId == messageId) {
+            stopAudioPlayback()
+            return
+        }
+        val client = apiClient ?: return
+        speakingMessageId = messageId
+        try {
+            val bytes = client.fetchAuthenticatedBytes(path)
+            playAudioBytes(bytes, messageId)
+        } catch (_: Throwable) {
+            speakingMessageId = null
+            bannerError = "语音播放失败"
+        }
+    }
+
+    private suspend fun playAudioBytes(bytes: ByteArray, tag: String) {
+        stopAudioPlayback()
+        speakingMessageId = tag
+        withContext(Dispatchers.IO) {
+            val tmp = File(appContext.cacheDir, "omb_audio_${System.currentTimeMillis()}.mp3")
+            tmp.writeBytes(bytes)
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    val mp = MediaPlayer()
+                    mp.setDataSource(tmp.absolutePath)
+                    mp.setOnCompletionListener {
+                        if (speakingMessageId == tag) speakingMessageId = null
+                        runCatching { it.release() }
+                        tmp.delete()
+                    }
+                    mp.prepare()
+                    mp.start()
+                    mediaPlayer = mp
+                }.onFailure {
+                    speakingMessageId = null
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    fun stopAudioPlayback() {
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
+        mediaPlayer = null
+        speakingMessageId = null
+    }
+
+    // MARK: - 内部消息合并
+
+    private fun mergeTranscript(threadId: String, incoming: List<WireMessage>, hasMore: Boolean?) {
+        val existing = messagesByThread[threadId].orEmpty()
+        val merged = if (existing.isNotEmpty() && incoming.isNotEmpty()) {
+            val firstId = incoming.first().id
+            val overlap = existing.indexOfFirst { it.id == firstId }
+            if (overlap > 0) {
+                val olderPrefix = existing.subList(0, overlap)
+                val incomingIds = incoming.mapTo(HashSet()) { it.id }
+                olderPrefix.filterNot { incomingIds.contains(it.id) } + incoming
+            } else {
+                incoming
+            }
+        } else {
+            incoming
+        }
+        messagesByThread = messagesByThread + (threadId to merged)
+        if (hasMore != null && existing.isEmpty()) {
+            hasMoreByThread = hasMoreByThread + (threadId to hasMore)
+        } else if (hasMore != null && !hasMoreByThread.containsKey(threadId)) {
+            hasMoreByThread = hasMoreByThread + (threadId to hasMore)
+        }
+    }
+
+    private fun appendOrReplaceMessage(threadId: String, message: WireMessage) {
+        val list = messagesByThread[threadId].orEmpty().toMutableList()
+        val idIdx = list.indexOfFirst { it.id == message.id }
+        if (idIdx >= 0) {
+            list[idIdx] = message
+        } else {
+            val sendId = message.sendId
+            val optIdx = if (!sendId.isNullOrEmpty()) {
+                list.indexOfFirst { it.id == "optimistic-$sendId" || (it.isOptimistic && it.sendId == sendId) }
+            } else -1
+            if (optIdx >= 0) {
+                list[optIdx] = message
+            } else {
+                list.add(message)
+            }
+        }
+        messagesByThread = messagesByThread + (threadId to list)
+    }
+
+    private fun removeMessage(threadId: String, id: String) {
+        val cur = messagesByThread[threadId] ?: return
+        messagesByThread = messagesByThread + (threadId to cur.filterNot { it.id == id })
+    }
+
+    companion object {
+        fun speedLabel(level: String): String = when (level.lowercase()) {
+            "low" -> "极速"
+            "medium" -> "均衡"
+            "high" -> "深度"
+            "xhigh" -> "超深"
+            "max", "ultra" -> "极限"
+            else -> level
+        }
+    }
+}
