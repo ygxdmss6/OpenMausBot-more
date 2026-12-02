@@ -739,6 +739,212 @@ public actor APIClient {
         try await request(method: "GET", path: "/api/local-computer/instances")
     }
 
+    public func joinBotLocalVm(botId: String, threadId: String, controlLeaseId: String) async throws -> ComputerJoinResponse {
+        struct EmptyBody: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/local-computer/join",
+            query: [
+                URLQueryItem(name: "threadId", value: threadId),
+                URLQueryItem(name: "controlLeaseId", value: controlLeaseId),
+            ],
+            body: EmptyBody()
+        )
+    }
+
+    /// 聊天流内 `kind == "screen"` 截图消息的标准鉴权路径。
+    public func screenMessageImagePath(threadId: String, messageId: String) -> String {
+        let safeTid = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
+        let safeMid = messageId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? messageId
+        return "/api/threads/\(safeTid)/messages/\(safeMid)/image"
+    }
+
+    /// 拉取「这台 Mac」本机实时桌面画面：优先走用户指定的投屏桥接地址，否则按序尝试主服务端 `/api/host-screen` 与同主机 `:8801/api/host-screen`。
+    public func fetchHostScreen(
+        customBaseURL: String? = nil,
+        customToken: String? = nil,
+        maxWidth: Int = 1280,
+        quality: Int = 68
+    ) async throws -> HostScreenResponse {
+        var candidates: [(URL, String?)] = []
+        let trimmedCustom = customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedCustomToken = customToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCustomToken = (trimmedCustomToken?.isEmpty == false) ? trimmedCustomToken : self.token
+
+        if !trimmedCustom.isEmpty, let parsedCustom = normalizedBridgeURL(trimmedCustom) {
+            candidates.append((parsedCustom, effectiveCustomToken))
+        } else {
+            if let primary = buildURL(path: "/api/host-screen") {
+                candidates.append((primary, effectiveCustomToken ?? self.token))
+            }
+            if var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                comps.port = 8801
+                comps.path = "/api/host-screen"
+                comps.queryItems = nil
+                if let sibling = comps.url {
+                    candidates.append((sibling, effectiveCustomToken))
+                }
+            }
+        }
+
+        var lastError: Error = OpenMausBotAPIError.serverError(status: 404, message: "尚未开启本机 Mac 桌面投屏服务")
+        for (target, authToken) in candidates {
+            guard var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) else { continue }
+            if comps.path.isEmpty || comps.path == "/" {
+                comps.path = "/api/host-screen"
+            }
+            comps.queryItems = [
+                URLQueryItem(name: "maxWidth", value: String(maxWidth)),
+                URLQueryItem(name: "quality", value: String(quality)),
+                URLQueryItem(name: "format", value: "json"),
+            ]
+            guard let finalURL = comps.url else { continue }
+            var req = URLRequest(url: finalURL)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 8
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let authToken, !authToken.isEmpty {
+                req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+            }
+            do {
+                let res: HostScreenResponse = try await execute(req)
+                return res
+            } catch let err as OpenMausBotAPIError {
+                lastError = err
+                // 若明确是 403（如 macOS 屏幕录制权限未授权）或用户手动配了地址返回 401，立即透传清晰报错
+                if case .unauthorized = err, !trimmedCustom.isEmpty {
+                    throw err
+                }
+                continue
+            } catch {
+                lastError = error
+                continue
+            }
+        }
+        throw lastError
+    }
+
+    private func normalizedBridgeURL(_ raw: String) -> URL? {
+        let withScheme: String
+        if raw.lowercased().hasPrefix("http://") || raw.lowercased().hasPrefix("https://") {
+            withScheme = raw
+        } else {
+            withScheme = "http://\(raw)"
+        }
+        return URL(string: withScheme.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+    }
+
+    // MARK: - Bot 内置浏览器实时交互流（v1 SSE + Action，原版服务端原生支持）
+
+    public func openBrowserLiveStream(
+        botId: String,
+        threadId: String?,
+        width: Int = 1080,
+        height: Int = 720
+    ) -> AsyncThrowingStream<BrowserLiveEvent, Error> {
+        let currentBase = self.baseURL
+        let currentToken = self.token
+        let currentSession = self.streamSession
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var query = [
+                    URLQueryItem(name: "width", value: String(width)),
+                    URLQueryItem(name: "height", value: String(height)),
+                ]
+                if let threadId, !threadId.isEmpty {
+                    query.append(URLQueryItem(name: "threadId", value: threadId))
+                }
+                guard var comps = URLComponents(url: currentBase, resolvingAgainstBaseURL: false) else {
+                    continuation.finish(throwing: OpenMausBotAPIError.invalidURL)
+                    return
+                }
+                let safeBot = botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId
+                comps.path = "/api/bots/\(safeBot)/browser/live"
+                comps.queryItems = query
+                guard let url = comps.url else {
+                    continuation.finish(throwing: OpenMausBotAPIError.invalidURL)
+                    return
+                }
+
+                var req = URLRequest(url: url)
+                req.httpMethod = "GET"
+                req.timeoutInterval = TimeInterval.infinity
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+                if let currentToken {
+                    req.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization")
+                }
+
+                do {
+                    let (bytes, response) = try await currentSession.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse else {
+                        continuation.finish(throwing: OpenMausBotAPIError.network("浏览器实时流未返回有效响应"))
+                        return
+                    }
+                    if http.statusCode == 401 || http.statusCode == 403 {
+                        continuation.finish(throwing: OpenMausBotAPIError.unauthorized("会话已过期或未授权"))
+                        return
+                    }
+                    guard (200..<300).contains(http.statusCode) else {
+                        var bodyBytes: [UInt8] = []
+                        for try await b in bytes {
+                            bodyBytes.append(b)
+                            if bodyBytes.count > 2048 { break }
+                        }
+                        let msg = (try? JSONDecoder().decode(ErrorEnvelope.self, from: Data(bodyBytes)).error)
+                            ?? "浏览器实时流不可用（HTTP \(http.statusCode)）"
+                        continuation.finish(throwing: OpenMausBotAPIError.serverError(status: http.statusCode, message: msg))
+                        return
+                    }
+
+                    var streamDecoder = SSEByteStreamDecoder()
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if let event = streamDecoder.feedByte(byte),
+                           let data = event.data.data(using: .utf8),
+                           let decoded = BrowserLiveEvent.decode(eventName: event.event, jsonData: data) {
+                            continuation.yield(decoded)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if Task.isCancelled {
+                        continuation.finish()
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    /// 发送内置浏览器交互动作（ack / take / release / back / forward / reload / navigate / input_mouse / input_keyboard / restart）。
+    public func postBrowserAction(
+        botId: String,
+        threadId: String?,
+        body: [String: Any]
+    ) async throws {
+        var query: [URLQueryItem] = []
+        if let threadId, !threadId.isEmpty {
+            query.append(URLQueryItem(name: "threadId", value: threadId))
+        }
+        let safeBot = botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId
+        guard let url = buildURL(path: "/api/bots/\(safeBot)/browser/action", query: query) else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let _: EmptyResponse = try await execute(req)
+    }
+
     public func resolveAbsoluteURL(_ pathOrURL: String) -> URL? {
         if pathOrURL.lowercased().hasPrefix("http://") || pathOrURL.lowercased().hasPrefix("https://") {
             return URL(string: pathOrURL)
@@ -823,7 +1029,7 @@ public actor APIClient {
 
     // MARK: - SSE 实时事件流
 
-    public func openEventStream(since cursor: String?) -> AsyncThrowingStream<SSEFrameEnvelope, Error> {
+    public func openEventStream(since cursor: String?, includeScreens: Bool = false) -> AsyncThrowingStream<SSEFrameEnvelope, Error> {
         let currentBase = self.baseURL
         let currentToken = self.token
         let currentSession = self.streamSession
@@ -833,8 +1039,10 @@ public actor APIClient {
             let task = Task {
                 var query = [
                     URLQueryItem(name: "frames", value: "thread"),
-                    URLQueryItem(name: "screens", value: "off"),
                 ]
+                if !includeScreens {
+                    query.append(URLQueryItem(name: "screens", value: "off"))
+                }
                 if let cursor, !cursor.isEmpty {
                     query.append(URLQueryItem(name: "since", value: cursor))
                 }

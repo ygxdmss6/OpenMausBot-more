@@ -48,6 +48,8 @@ import dev.openmausbot.android.core.models.ModelSelection
 import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.ui.components.BotMascotAvatar
 import dev.openmausbot.android.ui.theme.LocalGrokColors
+import dev.openmausbot.android.ui.theme.grokFloatingGlass
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.launch
 
 /**
@@ -111,9 +113,8 @@ fun BotModelSheet(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable(onClick = onDismiss),
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
+                        .grokFloatingGlass(CircleShape, elevation = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.primaryInk, modifier = Modifier.size(18.dp))
@@ -137,9 +138,10 @@ fun BotModelSheet(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable { scope.launch { store.loadInstances(fresh = true) } },
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f) {
+                            scope.launch { store.loadInstances(fresh = true) }
+                        }
+                        .grokFloatingGlass(CircleShape, elevation = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "刷新模型", tint = c.primaryInk, modifier = Modifier.size(18.dp))
@@ -170,10 +172,8 @@ fun BotModelSheet(
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(c.accent)
-                                    .clickable(enabled = !saving) {
-                                        val rec = store.recommendedFastSelection(bot, lvl) ?: return@clickable
+                                    .grokLiquidInteractive(enabled = !saving, freeDrag = false, pressScale = 1.08f, maxStretch = 0.26f) {
+                                        val rec = store.recommendedFastSelection(bot, lvl) ?: return@grokLiquidInteractive
                                         saving = true
                                         scope.launch {
                                             try {
@@ -186,6 +186,8 @@ fun BotModelSheet(
                                             }
                                         }
                                     }
+                                    .clip(CircleShape)
+                                    .background(c.accent)
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
@@ -226,15 +228,15 @@ fun BotModelSheet(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (selected) Color.White else c.primaryInk,
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (selected) (if (c.isDark) c.accent else Color(0xFF111318)) else c.cardSurface)
-                                    .clickable {
+                                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.07f, maxStretch = 0.24f) {
                                         selectedInstanceId = inst.instanceId
                                         val nextModel = inst.models?.defaultModel ?: inst.models?.options?.firstOrNull()?.id.orEmpty()
                                         selectedModelId = nextModel
                                         selectedEffort = null
                                         selectedVariant = null
                                     }
+                                    .clip(CircleShape)
+                                    .background(if (selected) (if (c.isDark) c.accent else Color(0xFF111318)) else c.cardSurface)
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                             )
                         }
@@ -248,6 +250,11 @@ fun BotModelSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.03f, maxStretch = 0.14f, maxShiftDp = 5f) {
+                                        selectedModelId = opt.id
+                                        selectedEffort = opt.effortLevels?.firstOrNull { it == selectedEffort }
+                                        selectedVariant = opt.variants?.firstOrNull { it.id == selectedVariant }?.id
+                                    }
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (selected) c.accent.copy(alpha = 0.12f) else c.cardSurface)
                                     .border(
@@ -255,11 +262,6 @@ fun BotModelSheet(
                                         color = if (selected) c.accent else Color.Transparent,
                                         shape = RoundedCornerShape(14.dp),
                                     )
-                                    .clickable {
-                                        selectedModelId = opt.id
-                                        selectedEffort = opt.effortLevels?.firstOrNull { it == selectedEffort }
-                                        selectedVariant = opt.variants?.firstOrNull { it.id == selectedVariant }?.id
-                                    }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -322,12 +324,12 @@ fun BotModelSheet(
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (selected) Color.White else c.primaryInk,
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) c.accent else c.cardSurface)
-                                        .clickable {
+                                        .grokLiquidInteractive(freeDrag = false, pressScale = 1.07f, maxStretch = 0.24f) {
                                             selectedVariant = v.id
                                             selectedEffort = null
                                         }
+                                        .clip(CircleShape)
+                                        .background(if (selected) c.accent else c.cardSurface)
                                         .padding(horizontal = 13.dp, vertical = 8.dp),
                                 )
                             }
@@ -346,12 +348,12 @@ fun BotModelSheet(
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (selected) Color.White else c.primaryInk,
                                     modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) c.accent else c.cardSurface)
-                                        .clickable {
+                                        .grokLiquidInteractive(freeDrag = false, pressScale = 1.07f, maxStretch = 0.24f) {
                                             selectedEffort = e
                                             selectedVariant = null
                                         }
+                                        .clip(CircleShape)
+                                        .background(if (selected) c.accent else c.cardSurface)
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
                             }
@@ -364,18 +366,16 @@ fun BotModelSheet(
                 Text(errorMsg!!, fontSize = 13.sp, color = c.danger)
             }
 
-            // 确认保存按钮
+            // 确认保存按钮（液态随指形变）
             val canSave = currentInstance != null && currentModel != null && !saving && bot != null
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
-                    .clip(CircleShape)
-                    .background(if (canSave) (if (c.isDark) Color.White else Color(0xFF111318)) else c.raisedSurface)
-                    .clickable(enabled = canSave) {
-                        val inst = currentInstance ?: return@clickable
-                        val mod = currentModel ?: return@clickable
-                        val b = bot ?: return@clickable
+                    .grokLiquidInteractive(enabled = canSave, freeDrag = true, pressScale = 1.045f, maxStretch = 0.18f, maxShiftDp = 8f) {
+                        val inst = currentInstance ?: return@grokLiquidInteractive
+                        val mod = currentModel ?: return@grokLiquidInteractive
+                        val b = bot ?: return@grokLiquidInteractive
                         saving = true
                         errorMsg = null
                         scope.launch {
@@ -391,7 +391,9 @@ fun BotModelSheet(
                                 saving = false
                             }
                         }
-                    },
+                    }
+                    .clip(CircleShape)
+                    .background(if (canSave) (if (c.isDark) Color.White else Color(0xFF111318)) else c.raisedSurface),
                 contentAlignment = Alignment.Center,
             ) {
                 if (saving) {

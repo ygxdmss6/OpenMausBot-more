@@ -116,7 +116,7 @@ struct BotModelSheet: View {
                                                             .background(active ? GrokTheme.primaryInk(scheme) : GrokTheme.raisedSurface(scheme))
                                                             .clipShape(Capsule())
                                                     }
-                                                    .buttonStyle(.plain)
+                                                    .buttonStyle(.grokLiquid(cornerRadius: 999))
                                                 }
                                             }
                                         }
@@ -190,7 +190,7 @@ struct BotModelSheet: View {
                                                 .padding(.vertical, 12)
                                                 .contentShape(Rectangle())
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.14, maxShift: 5, cornerRadius: 12))
 
                                             if idx < currentOptions.count - 1 {
                                                 Divider()
@@ -276,7 +276,7 @@ struct BotModelSheet: View {
                         .foregroundStyle(.white)
                         .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(pressScale: 1.06, maxStretch: 0.24, maxShift: 8, cornerRadius: 999))
                 .disabled(saving)
 
                 Button {
@@ -290,7 +290,7 @@ struct BotModelSheet: View {
                         .foregroundStyle(GrokTheme.primaryInk(scheme))
                         .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(pressScale: 1.06, maxStretch: 0.24, maxShift: 8, cornerRadius: 999))
                 .disabled(saving)
             }
         }
@@ -330,7 +330,7 @@ struct BotModelSheet: View {
                                 .background(active ? GrokTheme.accent : GrokTheme.raisedSurface(scheme))
                                 .clipShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
                     }
                 }
             }

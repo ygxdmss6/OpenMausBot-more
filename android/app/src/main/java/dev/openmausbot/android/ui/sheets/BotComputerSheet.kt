@@ -6,7 +6,7 @@ import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +26,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -44,41 +52,55 @@ import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -86,6 +108,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.openmausbot.android.core.models.BotComputerControlSnapshot
 import dev.openmausbot.android.core.models.BotComputerRow
 import dev.openmausbot.android.core.models.BotComputerStatus
+import dev.openmausbot.android.core.models.BrowserLiveEvent
 import dev.openmausbot.android.core.models.LocalVmInventoryPayload
 import dev.openmausbot.android.core.models.LocalVmStatus
 import dev.openmausbot.android.core.models.ManagedBoatsPayload
@@ -94,15 +117,22 @@ import dev.openmausbot.android.core.models.WireBot
 import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.ui.components.BotMascotAvatar
 import dev.openmausbot.android.ui.theme.LocalGrokColors
+import dev.openmausbot.android.ui.theme.grokFloatingGlass
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
+import kotlin.math.roundToInt
 
 enum class ComputerSheetTab(val title: String) {
     SCREEN("屏幕"),
+    BROWSER("浏览器"),
     FLEET("全部云机"),
 }
 
@@ -115,12 +145,11 @@ private data class ComputerPlaceOption(
 )
 
 /**
- * 1:1 复刻电脑版「Bot 屏幕与工作位置管理窗口」+「全部云机总览」（同步对齐 iOS `BotComputerSheet.swift`）：
- * - 顶部居中圆角分段胶囊切换（屏幕 / 全部云机）；
- * - 实时查看云端桌面 / VPS / 私有桌面画面（定时刷新 + 点击全屏双指缩放）；
- * - 3×2 六宫格一键切换工作位置（自动 / 云端桌面 / 私有桌面 / 这台 Mac / 浏览器 / 关闭）及 Boat/VPS 后端；
- * - 一键启动/唤醒/休眠云电脑、接管控制/交还控制、打开远程桌面；
- * - 全部云机总览页统一展示所有云端桌面、VPS、私有桌面与全部 Bot 工作位置。
+ * 1:1 复刻电脑版「Bot 屏幕与工作位置管理窗口」+「内置浏览器实时画面」+「全部云机总览」（与 iOS `BotComputerSheet.swift` 完整对齐）：
+ * - 实时查看云端桌面 / VPS / 私有桌面 / 这台 Mac 桌面画面（SSE 实时帧 + 定时抓帧 + 点击全屏双指缩放）；
+ * - 支持这台 Mac 只读投屏伴侣配置与最近工作快照回退；
+ * - 完整接入原版内置浏览器 SSE 实时交互流（点击网页、滚轮上下滑、地址栏跳转、输入文字、接管/交还控制）；
+ * - 全按钮搭载苹果液态玻璃「随指拉成椭圆」弹性动效。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -145,13 +174,40 @@ fun BotComputerSheet(
     var localVmStatus by remember { mutableStateOf<LocalVmStatus?>(null) }
     var controlSnapshot by remember { mutableStateOf<BotComputerControlSnapshot?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var previewBadge by remember { mutableStateOf<String?>(null) }
     var capturingFrame by remember { mutableStateOf(false) }
     var actionBusyLabel by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
-    var showFullscreenPreview by remember { mutableStateOf(false) }
+    var fullscreenBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var fullscreenTitle by remember { mutableStateOf("") }
     var pendingLocalAutoConfirm by remember { mutableStateOf(false) }
     val controlLeaseId = remember { UUID.randomUUID().toString() }
+
+    // 这台 Mac 投屏设置
+    var hostScreenConnected by remember { mutableStateOf(false) }
+    var hostScreenLastError by remember { mutableStateOf<String?>(null) }
+    var showHostBridgeConfig by remember { mutableStateOf(false) }
+    var draftHostScreenUrl by remember { mutableStateOf(store.hostScreenUrl) }
+    var draftHostScreenToken by remember { mutableStateOf(store.hostScreenToken) }
+    var testingHostScreen by remember { mutableStateOf(false) }
+
+    // 内置浏览器 SSE 实时交互流状态
+    var browserBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var browserDeviceWidth by remember { mutableIntStateOf(1280) }
+    var browserDeviceHeight by remember { mutableIntStateOf(800) }
+    var browserViewerId by remember { mutableStateOf<String?>(null) }
+    var browserUrlText by remember { mutableStateOf("") }
+    var browserControlling by remember { mutableStateOf(false) }
+    var browserHeld by remember { mutableStateOf(false) }
+    var browserWaitingReason by remember { mutableStateOf<String?>(null) }
+    var browserErrorText by remember { mutableStateOf<String?>(null) }
+    var browserStreamNonce by remember { mutableIntStateOf(0) }
+    var browserConnecting by remember { mutableStateOf(false) }
+    var showBrowserTypePrompt by remember { mutableStateOf(false) }
+    var browserTypeInput by remember { mutableStateOf("") }
+    var browserTypePressEnter by remember { mutableStateOf(true) }
+    var browserBoxSize by remember { mutableStateOf(IntSize.Zero) }
 
     // 全部云机总览状态
     var loadingFleet by remember { mutableStateOf(false) }
@@ -159,6 +215,13 @@ fun BotComputerSheet(
     var boatsPayload by remember { mutableStateOf<ManagedBoatsPayload?>(null) }
     var vpsPayload by remember { mutableStateOf<ManagedVpsPayload?>(null) }
     var localVmInventory by remember { mutableStateOf<LocalVmInventoryPayload?>(null) }
+
+    DisposableEffect(Unit) {
+        store.setLiveScreensEnabled(true)
+        onDispose {
+            store.setLiveScreensEnabled(false)
+        }
+    }
 
     val bot: WireBot? = remember(selectedBotId, store.bots, store.heroBot) {
         if (selectedBotId.isNotEmpty()) {
@@ -182,12 +245,20 @@ fun BotComputerSheet(
         }
     }
     val isVmReady = resolvedSurface == "vm" && localVmStatus?.ready == true
+    val isLocalSurface = resolvedSurface == "local"
     val canCaptureLiveScreen = isCloudReady || isVmReady
     val isControlHeld = controlSnapshot?.held == true
     val cloudConfigured = (store.serverComputerConfig?.box?.configured == true) ||
         (store.serverComputerConfig?.box?.included == true) ||
         (store.serverComputerConfig?.vps?.configured == true) ||
         (computerStatus?.configured == true)
+
+    val sseLiveBitmap = bot?.let { store.liveScreenFramesByBot[it.id]?.bitmap }
+    val displayedScreenBitmap = if (canCaptureLiveScreen || isLocalSurface) {
+        previewBitmap ?: sseLiveBitmap
+    } else {
+        sseLiveBitmap ?: previewBitmap
+    }
 
     suspend fun captureFrame(targetBot: WireBot, vmMode: Boolean, silent: Boolean) {
         capturingFrame = true
@@ -199,6 +270,7 @@ fun BotComputerSheet(
             }
             if (bmp != null) {
                 previewBitmap = bmp
+                previewBadge = if (vmMode) "私有桌面实时画面" else "云端桌面实时画面"
                 if (!silent) errorMessage = null
             }
         } catch (e: Throwable) {
@@ -207,6 +279,44 @@ fun BotComputerSheet(
             }
         } finally {
             capturingFrame = false
+        }
+    }
+
+    suspend fun captureHostScreenFrame(targetBot: WireBot, silent: Boolean) {
+        capturingFrame = true
+        try {
+            val bmp = store.captureHostScreen()
+            if (bmp != null) {
+                previewBitmap = bmp
+                previewBadge = "Mac 实时桌面"
+                hostScreenConnected = true
+                hostScreenLastError = null
+                if (!silent) {
+                    errorMessage = null
+                    infoMessage = "已连接 Mac 实时桌面"
+                }
+                return
+            }
+        } catch (e: Throwable) {
+            hostScreenConnected = false
+            hostScreenLastError = e.localizedMessage ?: "未检测到投屏伴侣服务"
+            if (!silent) {
+                errorMessage = "未能连接 Mac 桌面投屏：${e.localizedMessage ?: "请检查投屏伴侣是否启动"}"
+            }
+        } finally {
+            capturingFrame = false
+        }
+
+        if (previewBitmap == null) {
+            val snap = store.latestScreenMessage(targetBot.threadId)
+            if (snap != null) {
+                val inlineBmp = snap.png?.takeIf { it.isNotEmpty() }?.let { store.decodeBase64Bitmap(it) }
+                val bmp = inlineBmp ?: store.loadBitmap(store.screenMessageImagePath(targetBot.threadId, snap.id))
+                if (bmp != null) {
+                    previewBitmap = bmp
+                    previewBadge = "最近工作快照"
+                }
+            }
         }
     }
 
@@ -238,11 +348,108 @@ fun BotComputerSheet(
 
             if (alsoCapture && (cloudReadyNow || vmReadyNow)) {
                 captureFrame(targetBot, vmMode = vmReadyNow, silent = true)
-            } else if (!cloudReadyNow && !vmReadyNow) {
+            } else if (alsoCapture && effective == "local") {
+                captureHostScreenFrame(targetBot, silent = true)
+            } else if (!cloudReadyNow && !vmReadyNow && effective != "local") {
                 previewBitmap = null
+                previewBadge = null
             }
         } finally {
             loadingStatus = false
+        }
+    }
+
+    suspend fun postBrowserAction(body: JsonObject) {
+        val targetBot = bot ?: return
+        try {
+            store.sendBrowserAction(targetBot.id, targetBot.threadId, body)
+        } catch (e: Throwable) {
+            browserErrorText = e.localizedMessage ?: "浏览器操作失败"
+        }
+    }
+
+    suspend fun postBrowserSimpleAction(type: String) {
+        val vid = browserViewerId
+        postBrowserAction(
+            buildJsonObject {
+                put("type", type)
+                if (!vid.isNullOrEmpty()) put("viewerId", vid)
+            }
+        )
+    }
+
+    suspend fun sendBrowserClick(x: Int, y: Int) {
+        val vid = browserViewerId
+        postBrowserAction(
+            buildJsonObject {
+                put("type", "input_mouse")
+                put("event", "mousePressed")
+                put("x", x)
+                put("y", y)
+                put("button", "left")
+                put("clickCount", 1)
+                if (!vid.isNullOrEmpty()) put("viewerId", vid)
+            }
+        )
+        postBrowserAction(
+            buildJsonObject {
+                put("type", "input_mouse")
+                put("event", "mouseReleased")
+                put("x", x)
+                put("y", y)
+                put("button", "left")
+                put("clickCount", 1)
+                if (!vid.isNullOrEmpty()) put("viewerId", vid)
+            }
+        )
+    }
+
+    suspend fun sendBrowserWheel(deltaY: Int) {
+        val vid = browserViewerId
+        postBrowserAction(
+            buildJsonObject {
+                put("type", "input_mouse")
+                put("event", "mouseWheel")
+                put("x", browserDeviceWidth / 2)
+                put("y", browserDeviceHeight / 2)
+                put("deltaX", 0)
+                put("deltaY", deltaY)
+                if (!vid.isNullOrEmpty()) put("viewerId", vid)
+            }
+        )
+    }
+
+    suspend fun sendBrowserTypedText(text: String, pressEnter: Boolean) {
+        val vid = browserViewerId
+        if (text.isNotEmpty()) {
+            postBrowserAction(
+                buildJsonObject {
+                    put("type", "input_keyboard")
+                    put("event", "char")
+                    put("text", text)
+                    if (!vid.isNullOrEmpty()) put("viewerId", vid)
+                }
+            )
+        }
+        if (pressEnter) {
+            postBrowserAction(
+                buildJsonObject {
+                    put("type", "input_keyboard")
+                    put("event", "keyDown")
+                    put("key", "Enter")
+                    put("code", "Enter")
+                    if (!vid.isNullOrEmpty()) put("viewerId", vid)
+                }
+            )
+            postBrowserAction(
+                buildJsonObject {
+                    put("type", "input_keyboard")
+                    put("event", "keyUp")
+                    put("key", "Enter")
+                    put("code", "Enter")
+                    if (!vid.isNullOrEmpty()) put("viewerId", vid)
+                }
+            )
         }
     }
 
@@ -278,6 +485,7 @@ fun BotComputerSheet(
                 acknowledgeLocalAuto = if (acknowledgeLocalAuto) true else null,
             )
             previewBitmap = null
+            previewBadge = null
             reloadBotComputerState(alsoCapture = true)
         } catch (e: Throwable) {
             errorMessage = e.localizedMessage ?: "切换失败"
@@ -293,6 +501,7 @@ fun BotComputerSheet(
         try {
             store.updateBotComputer(botId = targetBot.id, cloudBackend = backend)
             previewBitmap = null
+            previewBadge = null
             reloadBotComputerState(alsoCapture = true)
         } catch (e: Throwable) {
             errorMessage = e.localizedMessage ?: "切换失败"
@@ -322,7 +531,10 @@ fun BotComputerSheet(
         try {
             val st = store.runBotComputerAction(targetBot.id, action)
             computerStatus = st
-            if (!captureAfter) previewBitmap = null
+            if (!captureAfter) {
+                previewBitmap = null
+                previewBadge = null
+            }
             infoMessage = doneText
             reloadBotComputerState(alsoCapture = captureAfter)
         } catch (e: Throwable) {
@@ -340,7 +552,10 @@ fun BotComputerSheet(
         try {
             val st = store.runBotLocalVmAction(targetBot.id, action, sharedMode)
             localVmStatus = st
-            if (action == "stop") previewBitmap = null
+            if (action == "stop") {
+                previewBitmap = null
+                previewBadge = null
+            }
             reloadBotComputerState(alsoCapture = action != "stop")
         } catch (e: Throwable) {
             errorMessage = e.localizedMessage ?: "操作失败"
@@ -380,7 +595,11 @@ fun BotComputerSheet(
                     controlLeaseId = controlLeaseId,
                 )
             }
-            val url = store.joinBotComputerUrl(targetBot.id, targetBot.threadId)
+            val url = if (isVmReady) {
+                store.joinBotLocalVmUrl(targetBot.id, targetBot.threadId, controlLeaseId)
+            } else {
+                store.joinBotComputerUrl(targetBot.id, targetBot.threadId)
+            }
             if (!url.isNullOrEmpty()) {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -402,20 +621,109 @@ fun BotComputerSheet(
             if (first != null) selectedBotId = first.id
         }
         store.loadServerComputerConfig()
-        if (activeTab == ComputerSheetTab.SCREEN) {
-            reloadBotComputerState(alsoCapture = true)
-        } else {
-            reloadFleetInventory()
+        when (activeTab) {
+            ComputerSheetTab.SCREEN -> reloadBotComputerState(alsoCapture = true)
+            ComputerSheetTab.BROWSER -> Unit
+            ComputerSheetTab.FLEET -> reloadFleetInventory()
         }
     }
 
+    // 云端桌面 / 私有桌面定时抓帧
     LaunchedEffect(selectedBotId, activeTab, canCaptureLiveScreen, isVmReady, bot?.isWorking) {
         val targetBot = bot ?: return@LaunchedEffect
         if (activeTab != ComputerSheetTab.SCREEN || !canCaptureLiveScreen) return@LaunchedEffect
         while (isActive) {
-            val intervalMs = if (targetBot.isWorking) 4_000L else 18_000L
+            val intervalMs = if (targetBot.isWorking) 3_000L else 14_000L
             delay(intervalMs)
             captureFrame(targetBot, vmMode = isVmReady, silent = true)
+        }
+    }
+
+    // 这台 Mac 实时投屏轮询
+    LaunchedEffect(selectedBotId, activeTab, isLocalSurface, store.hostScreenUrl, store.hostScreenToken, bot?.isWorking) {
+        val targetBot = bot ?: return@LaunchedEffect
+        if (activeTab != ComputerSheetTab.SCREEN || !isLocalSurface) return@LaunchedEffect
+        captureHostScreenFrame(targetBot, silent = true)
+        while (isActive) {
+            val intervalMs = if (hostScreenConnected) {
+                if (targetBot.isWorking) 1_400L else 2_800L
+            } else {
+                7_500L
+            }
+            delay(intervalMs)
+            captureHostScreenFrame(targetBot, silent = true)
+        }
+    }
+
+    // 内置浏览器 SSE 实时流
+    LaunchedEffect(selectedBotId, activeTab, browserStreamNonce) {
+        val targetBot = bot ?: return@LaunchedEffect
+        if (activeTab != ComputerSheetTab.BROWSER) return@LaunchedEffect
+        browserConnecting = true
+        browserErrorText = null
+        browserWaitingReason = null
+        val flow = store.openBrowserLiveStream(targetBot.id, targetBot.threadId)
+        if (flow == null) {
+            browserConnecting = false
+            browserErrorText = "尚未连接到服务器"
+            return@LaunchedEffect
+        }
+        runCatching {
+            flow.collect { event ->
+                browserConnecting = false
+                when (event) {
+                    is BrowserLiveEvent.Ready -> {
+                        browserViewerId = event.viewerId
+                        browserErrorText = null
+                    }
+                    is BrowserLiveEvent.Frame -> {
+                        browserDeviceWidth = event.deviceWidth
+                        browserDeviceHeight = event.deviceHeight
+                        browserWaitingReason = null
+                        browserErrorText = null
+                        val bmp = store.decodeBase64Bitmap(event.data)
+                        if (bmp != null) {
+                            browserBitmap = bmp
+                        }
+                        val vid = browserViewerId
+                        if (!vid.isNullOrEmpty()) {
+                            scope.launch {
+                                runCatching {
+                                    store.sendBrowserAction(
+                                        targetBot.id,
+                                        targetBot.threadId,
+                                        buildJsonObject {
+                                            put("type", "ack")
+                                            put("viewerId", vid)
+                                            put("seq", event.seq)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is BrowserLiveEvent.Control -> {
+                        browserHeld = event.held
+                        browserControlling = event.controlling
+                    }
+                    is BrowserLiveEvent.Url -> {
+                        if (event.url.isNotEmpty()) browserUrlText = event.url
+                    }
+                    is BrowserLiveEvent.Tabs -> Unit
+                    is BrowserLiveEvent.Waiting -> {
+                        browserWaitingReason = event.reason
+                    }
+                    is BrowserLiveEvent.Error -> {
+                        browserErrorText = event.message
+                    }
+                    BrowserLiveEvent.Heartbeat -> Unit
+                }
+            }
+        }.onFailure { err ->
+            browserConnecting = false
+            if (isActive) {
+                browserErrorText = err.localizedMessage ?: "浏览器实时画面连接中断"
+            }
         }
     }
 
@@ -431,28 +739,26 @@ fun BotComputerSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp),
         ) {
-            // 顶部居中圆角分段胶囊（对齐电脑版截图）
+            // 顶部居中圆角分段胶囊（屏幕 / 浏览器 / 全部云机）+ 苹果液态玻璃拉扯动效
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        .grokLiquidInteractive(freeDrag = true) {
                             scope.launch {
-                                if (activeTab == ComputerSheetTab.SCREEN) {
-                                    reloadBotComputerState(alsoCapture = true)
-                                } else {
-                                    reloadFleetInventory()
+                                when (activeTab) {
+                                    ComputerSheetTab.SCREEN -> reloadBotComputerState(alsoCapture = true)
+                                    ComputerSheetTab.BROWSER -> browserStreamNonce++
+                                    ComputerSheetTab.FLEET -> reloadFleetInventory()
                                 }
                             }
-                        },
+                        }
+                        .grokFloatingGlass(CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -467,15 +773,17 @@ fun BotComputerSheet(
 
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
+                        .grokFloatingGlass(CircleShape)
                         .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     for (tab in ComputerSheetTab.entries) {
                         val active = activeTab == tab
                         Row(
                             modifier = Modifier
+                                .grokLiquidInteractive(freeDrag = true, pressScale = 1.06f, maxStretch = 0.22f, maxShiftDp = 6f) {
+                                    activeTab = tab
+                                }
                                 .then(
                                     if (active) {
                                         Modifier.shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
@@ -483,26 +791,30 @@ fun BotComputerSheet(
                                 )
                                 .clip(CircleShape)
                                 .background(if (active) c.appBackground else Color.Transparent)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeTab = tab
-                                }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = tab.title,
-                                fontSize = 13.5.sp,
+                                fontSize = 13.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (active) c.primaryInk else c.secondaryInk,
+                                maxLines = 1,
                             )
-                            if (tab == ComputerSheetTab.SCREEN && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady)) {
+                            if (tab == ComputerSheetTab.SCREEN && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady || hostScreenConnected)) {
                                 Box(
                                     modifier = Modifier
-                                        .size(6.dp)
+                                        .size(5.5.dp)
                                         .clip(CircleShape)
                                         .background(c.success),
+                                )
+                            } else if (tab == ComputerSheetTab.BROWSER && (browserBitmap != null || browserControlling)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (browserControlling) c.accent else c.success),
                                 )
                             }
                         }
@@ -514,9 +826,8 @@ fun BotComputerSheet(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable(onClick = onDismiss),
+                        .grokLiquidInteractive(freeDrag = true, onClick = onDismiss)
+                        .grokFloatingGlass(CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -528,411 +839,430 @@ fun BotComputerSheet(
                 }
             }
 
-            if (activeTab == ComputerSheetTab.SCREEN) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    if (bot != null) {
-                        // 1. 「{Bot名} 的屏幕」实时预览画框
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+            when (activeTab) {
+                ComputerSheetTab.SCREEN -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        if (bot != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
-                                    BotMascotAvatar(
-                                        bot = bot,
-                                        store = store,
-                                        size = 20.dp,
-                                        working = bot.isWorking,
-                                    )
-                                    Text(
-                                        text = "${bot.name} 的屏幕",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = c.secondaryInk,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.weight(1f))
-                                if (isControlHeld) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(c.success),
+                                        BotMascotAvatar(
+                                            bot = bot,
+                                            store = store,
+                                            size = 20.dp,
+                                            working = bot.isWorking,
                                         )
                                         Text(
-                                            text = "已接管控制",
-                                            fontSize = 12.sp,
+                                            text = "${bot.name} 的屏幕",
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
-                                            color = c.primaryInk,
+                                            color = c.secondaryInk,
                                         )
                                     }
-                                } else {
-                                    Text(
-                                        text = surfaceBadgeText(resolvedSurface, currentCloudBackend),
-                                        fontSize = 12.sp,
-                                        color = c.tertiaryInk,
-                                    )
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(16f / 10f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(c.cardSurface)
-                                    .border(
-                                        width = if (isControlHeld) 1.6.dp else 0.7.dp,
-                                        color = if (isControlHeld) c.accent else c.hairline,
-                                        shape = RoundedCornerShape(16.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val bmp = previewBitmap
-                                if (bmp != null && canCaptureLiveScreen) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clickable { showFullscreenPreview = true },
-                                    ) {
-                                        Image(
-                                            bitmap = bmp.asImageBitmap(),
-                                            contentDescription = "${bot.name} 的屏幕",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    if (isControlHeld) {
                                         Row(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(10.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.62f))
-                                                .padding(horizontal = 9.dp, vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
-                                            if (capturingFrame) {
-                                                CircularProgressIndicator(
-                                                    strokeWidth = 1.6.dp,
-                                                    color = Color.White,
-                                                    modifier = Modifier.size(11.dp),
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.OpenInFull,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(12.dp),
-                                                )
-                                            }
-                                            Text(
-                                                text = "全屏查看",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = Color.White,
-                                            )
+                                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(c.success))
+                                            Text("已接管控制", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.primaryInk)
                                         }
+                                    } else if (isLocalSurface && hostScreenConnected) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(c.success))
+                                            Text("Mac 实时桌面", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.primaryInk)
+                                        }
+                                    } else {
+                                        Text(
+                                            text = surfaceBadgeText(resolvedSurface, currentCloudBackend),
+                                            fontSize = 12.sp,
+                                            color = c.tertiaryInk,
+                                        )
                                     }
-                                } else {
-                                    ScreenPlaceholderBody(
-                                        bot = bot,
-                                        resolvedSurface = resolvedSurface,
-                                        currentCloudBackend = currentCloudBackend,
-                                        computerStatus = computerStatus,
-                                        localVmStatus = localVmStatus,
-                                        loadingStatus = loadingStatus,
-                                        actionBusyLabel = actionBusyLabel,
-                                        canCaptureLiveScreen = canCaptureLiveScreen,
-                                        capturingFrame = capturingFrame,
-                                        onProvisionCloud = {
-                                            scope.launch {
-                                                runCloudAction(
-                                                    action = "provision",
-                                                    busyText = "正在启动 / 唤醒云端桌面…",
-                                                    doneText = "云端桌面已就绪",
-                                                    captureAfter = true,
-                                                )
-                                            }
-                                        },
-                                        onLocalVmAction = { action, shared ->
-                                            scope.launch { runLocalVmLifecycle(action, shared) }
-                                        },
-                                    )
                                 }
-                            }
-                        }
 
-                        // 错误条 & 提示条
-                        errorMessage?.takeIf { it.isNotEmpty() }?.let { err ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.danger.copy(alpha = 0.10f))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.Warning, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
-                                Text(err, fontSize = 12.5.sp, color = c.danger, modifier = Modifier.weight(1f))
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "关闭",
-                                    tint = c.danger.copy(alpha = 0.7f),
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { errorMessage = null },
-                                )
-                            }
-                        }
-
-                        infoMessage?.takeIf { it.isNotEmpty() }?.let { info ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.cardSurface)
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(16.dp))
-                                Text(info, fontSize = 12.5.sp, color = c.secondaryInk, modifier = Modifier.weight(1f))
-                            }
-                        }
-
-                        // 已接管控制横幅
-                        if (isControlHeld) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(c.accent.copy(alpha = 0.11f))
-                                    .border(1.dp, c.accent.copy(alpha = 0.32f), RoundedCornerShape(16.dp))
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(c.success))
-                                    Text(
-                                        text = "你已接管 ${bot.name} 的电脑控制权",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = c.primaryInk,
-                                    )
-                                }
-                                Text(
-                                    text = "操作期间 Bot 会保持暂停等待；完成后点下方按钮将控制权交还给 Bot。",
-                                    fontSize = 12.5.sp,
-                                    color = c.secondaryInk,
-                                )
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(c.accent)
-                                        .clickable(enabled = actionBusyLabel == null) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            scope.launch { toggleTakeControl(take = false) }
-                                        }
-                                        .padding(vertical = 10.dp),
+                                        .aspectRatio(16f / 10f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(c.cardSurface)
+                                        .border(
+                                            width = if (isControlHeld) 1.6.dp else 0.7.dp,
+                                            color = if (isControlHeld) c.accent else c.hairline,
+                                            shape = RoundedCornerShape(16.dp),
+                                        ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = "交还控制给 ${bot.name}",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                    )
+                                    val bmp = displayedScreenBitmap
+                                    if (bmp != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .grokLiquidInteractive(freeDrag = false, pressScale = 1.02f, maxStretch = 0.08f, maxShiftDp = 4f) {
+                                                    fullscreenBitmap = bmp
+                                                    fullscreenTitle = "${bot.name} 的屏幕"
+                                                },
+                                        ) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "${bot.name} 的屏幕",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                            previewBadge?.takeIf { it.isNotEmpty() }?.let { badge ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color.Black.copy(alpha = 0.60f))
+                                                        .padding(horizontal = 8.5.dp, vertical = 4.5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    if (hostScreenConnected || canCaptureLiveScreen) {
+                                                        Box(modifier = Modifier.size(5.5.dp).clip(CircleShape).background(c.success))
+                                                    }
+                                                    Text(badge, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.62f))
+                                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                if (capturingFrame) {
+                                                    CircularProgressIndicator(strokeWidth = 1.6.dp, color = Color.White, modifier = Modifier.size(11.dp))
+                                                } else {
+                                                    Icon(Icons.Rounded.OpenInFull, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                                }
+                                                Text("全屏查看", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                                            }
+                                        }
+                                    } else {
+                                        ScreenPlaceholderBody(
+                                            bot = bot,
+                                            resolvedSurface = resolvedSurface,
+                                            currentCloudBackend = currentCloudBackend,
+                                            computerStatus = computerStatus,
+                                            localVmStatus = localVmStatus,
+                                            loadingStatus = loadingStatus,
+                                            actionBusyLabel = actionBusyLabel,
+                                            canCaptureLiveScreen = canCaptureLiveScreen,
+                                            capturingFrame = capturingFrame,
+                                            hostScreenError = hostScreenLastError,
+                                            onOpenHostConfig = {
+                                                draftHostScreenUrl = store.hostScreenUrl
+                                                draftHostScreenToken = store.hostScreenToken
+                                                showHostBridgeConfig = true
+                                            },
+                                            onOpenBrowserTab = { activeTab = ComputerSheetTab.BROWSER },
+                                            onProvisionCloud = {
+                                                scope.launch {
+                                                    runCloudAction(
+                                                        action = "provision",
+                                                        busyText = "正在启动 / 唤醒云端桌面…",
+                                                        doneText = "云端桌面已就绪",
+                                                        captureAfter = true,
+                                                    )
+                                                }
+                                            },
+                                            onLocalVmAction = { action, shared ->
+                                                scope.launch { runLocalVmLifecycle(action, shared) }
+                                            },
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        // 快捷操作栏（刷新 / 接管控制 / 远程桌面 / 休眠或停止）
-                        if (canCaptureLiveScreen) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                QuickActionChip(
-                                    icon = Icons.Rounded.Refresh,
-                                    label = "刷新",
-                                    primary = false,
-                                    enabled = !capturingFrame && actionBusyLabel == null,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { captureFrame(bot, vmMode = isVmReady, silent = false) }
-                                    },
-                                )
-                                if (!isControlHeld) {
-                                    QuickActionChip(
-                                        icon = Icons.Rounded.PanTool,
-                                        label = "接管控制",
-                                        primary = true,
-                                        enabled = actionBusyLabel == null,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            scope.launch { toggleTakeControl(take = true) }
-                                        },
-                                    )
+                            // 错误条 & 提示条
+                            errorMessage?.takeIf { it.isNotEmpty() }?.let { err ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.danger.copy(alpha = 0.10f))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
+                                    Text(err, fontSize = 12.5.sp, color = c.danger, modifier = Modifier.weight(1f))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .grokLiquidInteractive(freeDrag = false) { errorMessage = null },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.danger.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+                                    }
                                 }
-                                if (isCloudReady) {
+                            }
+
+                            infoMessage?.takeIf { it.isNotEmpty() }?.let { info ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.cardSurface)
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(16.dp))
+                                    Text(info, fontSize = 12.5.sp, color = c.secondaryInk, modifier = Modifier.weight(1f))
+                                }
+                            }
+
+                            if (isControlHeld) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(c.accent.copy(alpha = 0.11f))
+                                        .border(1.dp, c.accent.copy(alpha = 0.32f), RoundedCornerShape(16.dp))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(c.success))
+                                        Text("你已接管 ${bot.name} 的电脑控制权", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                                    }
+                                    Text("操作期间 Bot 会保持暂停等待；完成后点下方按钮将控制权交还给 Bot。", fontSize = 12.5.sp, color = c.secondaryInk)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .grokLiquidInteractive(enabled = actionBusyLabel == null, freeDrag = false) {
+                                                scope.launch { toggleTakeControl(take = false) }
+                                            }
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.accent)
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("交还控制给 ${bot.name}", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    }
+                                }
+                            }
+
+                            // 快捷操作栏
+                            if (canCaptureLiveScreen) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     QuickActionChip(
-                                        icon = Icons.Rounded.OpenInNew,
-                                        label = "远程桌面",
+                                        icon = Icons.Rounded.Refresh,
+                                        label = "刷新",
                                         primary = false,
-                                        enabled = actionBusyLabel == null,
+                                        enabled = !capturingFrame && actionBusyLabel == null,
                                         modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            scope.launch { openRemoteDesktop() }
-                                        },
+                                        onClick = { scope.launch { captureFrame(bot, vmMode = isVmReady, silent = false) } },
                                     )
-                                    if (computerStatus?.teamComputer == null) {
+                                    if (!isControlHeld) {
+                                        QuickActionChip(
+                                            icon = Icons.Rounded.PanTool,
+                                            label = "接管控制",
+                                            primary = true,
+                                            enabled = actionBusyLabel == null,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { scope.launch { toggleTakeControl(take = true) } },
+                                        )
+                                    }
+                                    if (isCloudReady || isVmReady) {
+                                        QuickActionChip(
+                                            icon = Icons.Rounded.OpenInNew,
+                                            label = "远程桌面",
+                                            primary = false,
+                                            enabled = actionBusyLabel == null,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { scope.launch { openRemoteDesktop() } },
+                                        )
+                                    }
+                                    if (isCloudReady && computerStatus?.teamComputer == null) {
                                         QuickActionChip(
                                             icon = Icons.Rounded.Bedtime,
                                             label = "休眠",
                                             primary = false,
                                             enabled = actionBusyLabel == null && !bot.isWorking,
                                             onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 scope.launch {
-                                                    runCloudAction(
-                                                        action = "sleep",
-                                                        busyText = "正在让云端桌面休眠…",
-                                                        doneText = "云端桌面已进入休眠",
-                                                        captureAfter = false,
-                                                    )
+                                                    runCloudAction("sleep", "正在让云端桌面休眠…", "云端桌面已进入休眠", captureAfter = false)
                                                 }
                                             },
                                         )
+                                    } else if (isVmReady && localVmStatus?.mode == "per-bot") {
+                                        QuickActionChip(
+                                            icon = Icons.Rounded.Stop,
+                                            label = "停止",
+                                            primary = false,
+                                            enabled = actionBusyLabel == null && !bot.isWorking,
+                                            onClick = { scope.launch { runLocalVmLifecycle("stop", sharedMode = false) } },
+                                        )
                                     }
-                                } else if (isVmReady && localVmStatus?.mode == "per-bot") {
+                                }
+                            } else if (isLocalSurface) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     QuickActionChip(
-                                        icon = Icons.Rounded.Stop,
-                                        label = "停止",
+                                        icon = Icons.Rounded.Refresh,
+                                        label = "刷新桌面",
                                         primary = false,
-                                        enabled = actionBusyLabel == null && !bot.isWorking,
+                                        enabled = !capturingFrame,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { scope.launch { captureHostScreenFrame(bot, silent = false) } },
+                                    )
+                                    QuickActionChip(
+                                        icon = Icons.Rounded.Tune,
+                                        label = if (hostScreenConnected) "投屏设置" else "配置投屏",
+                                        primary = !hostScreenConnected,
+                                        enabled = true,
+                                        modifier = Modifier.weight(1f),
                                         onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            scope.launch { runLocalVmLifecycle("stop", sharedMode = false) }
+                                            draftHostScreenUrl = store.hostScreenUrl
+                                            draftHostScreenToken = store.hostScreenToken
+                                            showHostBridgeConfig = true
                                         },
+                                    )
+                                    QuickActionChip(
+                                        icon = Icons.Rounded.Language,
+                                        label = "浏览器",
+                                        primary = false,
+                                        enabled = true,
+                                        onClick = { activeTab = ComputerSheetTab.BROWSER },
                                     )
                                 }
                             }
-                        }
 
-                        // 2. 「{Bot名} 的工作位置」3×2 六宫格（1:1 对齐电脑版截图）
-                        val localLabel = store.serverComputerConfig?.computerName?.trim()
-                            ?.takeIf { it.isNotEmpty() } ?: "这台 Mac"
-                        val choices = listOf(
-                            ComputerPlaceOption("auto", null, "自动", null, Icons.Rounded.AutoAwesome),
-                            ComputerPlaceOption(
-                                id = "cloud",
-                                mode = "cloud",
-                                title = "云端桌面",
-                                subtitle = if (cloudConfigured) (if (currentCloudBackend == "vps") "VPS" else "Boat") else "请先配置",
-                                icon = Icons.Rounded.Cloud,
-                            ),
-                            ComputerPlaceOption("vm", "vm", "私有桌面", null, Icons.Rounded.Inventory2),
-                            ComputerPlaceOption("local", "local", localLabel, null, Icons.Rounded.DesktopWindows),
-                            ComputerPlaceOption("browser", "browser", "浏览器", null, Icons.Rounded.Language),
-                            ComputerPlaceOption("off", "off", "关闭", null, Icons.Rounded.PowerSettingsNew),
-                        )
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(c.cardSurface)
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                text = "${bot.name} 的工作位置",
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.primaryInk,
+                            // 2. 「{Bot名} 的工作位置」3×2 六宫格
+                            val localLabel = store.serverComputerConfig?.computerName?.trim()?.takeIf { it.isNotEmpty() } ?: "这台 Mac"
+                            val choices = listOf(
+                                ComputerPlaceOption("auto", null, "自动", null, Icons.Rounded.AutoAwesome),
+                                ComputerPlaceOption(
+                                    id = "cloud",
+                                    mode = "cloud",
+                                    title = "云端桌面",
+                                    subtitle = if (cloudConfigured) (if (currentCloudBackend == "vps") "VPS" else "Boat") else "请先配置",
+                                    icon = Icons.Rounded.Cloud,
+                                ),
+                                ComputerPlaceOption("vm", "vm", "私有桌面", null, Icons.Rounded.Inventory2),
+                                ComputerPlaceOption("local", "local", localLabel, null, Icons.Rounded.DesktopWindows),
+                                ComputerPlaceOption("browser", "browser", "浏览器", null, Icons.Rounded.Language),
+                                ComputerPlaceOption("off", "off", "关闭", null, Icons.Rounded.PowerSettingsNew),
                             )
 
-                            // 两行 × 三列 稳定 3×2 六宫格
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                for (rowChoices in choices.chunked(3)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        for (choice in rowChoices) {
-                                            val isSelected = (choice.mode == null && bot.computer.isNullOrEmpty()) ||
-                                                (choice.mode != null && bot.computer == choice.mode)
-                                            Column(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 72.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(
-                                                        if (isSelected) c.accent.copy(alpha = 0.12f)
-                                                        else c.appBackground.copy(alpha = 0.65f)
-                                                    )
-                                                    .border(
-                                                        width = if (isSelected) 1.3.dp else 0.7.dp,
-                                                        color = if (isSelected) c.accent.copy(alpha = 0.7f) else c.hairline,
-                                                        shape = RoundedCornerShape(12.dp),
-                                                    )
-                                                    .clickable(enabled = actionBusyLabel == null) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        if (isSelected) return@clickable
-                                                        if (choice.mode == "local" && bot.approvalMode == "auto") {
-                                                            pendingLocalAutoConfirm = true
-                                                        } else {
-                                                            scope.launch {
-                                                                applyPlaceSelection(choice.mode, acknowledgeLocalAuto = false)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(c.cardSurface)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text("${bot.name} 的工作位置", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for (rowChoices in choices.chunked(3)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            for (choice in rowChoices) {
+                                                val isSelected = (choice.mode == null && bot.computer.isNullOrEmpty()) ||
+                                                    (choice.mode != null && bot.computer == choice.mode)
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 72.dp)
+                                                        .grokLiquidInteractive(enabled = actionBusyLabel == null, freeDrag = false, pressScale = 1.05f, maxStretch = 0.20f, maxShiftDp = 6f) {
+                                                            if (isSelected) return@grokLiquidInteractive
+                                                            if (choice.mode == "local" && bot.approvalMode == "auto") {
+                                                                pendingLocalAutoConfirm = true
+                                                            } else {
+                                                                scope.launch { applyPlaceSelection(choice.mode, acknowledgeLocalAuto = false) }
                                                             }
                                                         }
-                                                    }
-                                                    .padding(horizontal = 6.dp, vertical = 9.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = choice.icon,
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) c.accent else c.secondaryInk,
-                                                    modifier = Modifier.size(19.dp),
-                                                )
-                                                Spacer(modifier = Modifier.height(5.dp))
-                                                Text(
-                                                    text = choice.title,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (isSelected) c.primaryInk else c.secondaryInk,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                if (!choice.subtitle.isNullOrEmpty()) {
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(if (isSelected) c.accent.copy(alpha = 0.12f) else c.appBackground.copy(alpha = 0.65f))
+                                                        .border(
+                                                            width = if (isSelected) 1.3.dp else 0.7.dp,
+                                                            color = if (isSelected) c.accent.copy(alpha = 0.7f) else c.hairline,
+                                                            shape = RoundedCornerShape(12.dp),
+                                                        )
+                                                        .padding(horizontal = 6.dp, vertical = 9.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = choice.icon,
+                                                        contentDescription = null,
+                                                        tint = if (isSelected) c.accent else c.secondaryInk,
+                                                        modifier = Modifier.size(19.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.height(5.dp))
                                                     Text(
-                                                        text = choice.subtitle,
-                                                        fontSize = 10.5.sp,
-                                                        color = c.tertiaryInk,
+                                                        text = choice.title,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = if (isSelected) c.primaryInk else c.secondaryInk,
                                                         maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (!choice.subtitle.isNullOrEmpty()) {
+                                                        Text(choice.subtitle, fontSize = 10.5.sp, color = c.tertiaryInk, maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text(selectedPlaceDescription(bot, currentCloudBackend), fontSize = 12.5.sp, color = c.secondaryInk, lineHeight = 18.sp)
+
+                                if (bot.computer == "cloud") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("云电脑服务源", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.tertiaryInk)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(CircleShape)
+                                                .background(c.appBackground.copy(alpha = 0.7f))
+                                                .padding(3.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            listOf("box" to "Boat 云端桌面", "vps" to "自建 VPS").forEach { (key, label) ->
+                                                val sel = currentCloudBackend == key
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .grokLiquidInteractive(enabled = actionBusyLabel == null && !bot.isWorking, freeDrag = false) {
+                                                            if (!sel) scope.launch { switchCloudBackend(key) }
+                                                        }
+                                                        .clip(CircleShape)
+                                                        .background(if (sel) c.accent else Color.Transparent)
+                                                        .padding(vertical = 7.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = if (sel) Color.White else c.secondaryInk,
                                                     )
                                                 }
                                             }
@@ -941,329 +1271,532 @@ fun BotComputerSheet(
                                 }
                             }
 
-                            Text(
-                                text = selectedPlaceDescription(bot, currentCloudBackend),
-                                fontSize = 12.5.sp,
-                                color = c.secondaryInk,
-                                lineHeight = 18.sp,
-                            )
-
-                            if (bot.computer == "cloud") {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // 3. 「内置浏览器开关」卡片
+                            val browserEnabled = bot.browser != false && (store.serverComputerConfig?.features?.browser != false)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(c.cardSurface)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(Icons.Rounded.Language, contentDescription = null, tint = c.secondaryInk, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("${bot.name} 的内置浏览器", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = c.primaryInk)
                                     Text(
-                                        text = "云电脑服务源",
+                                        text = if (browserEnabled) "允许访问网页、阅读内容与辅助填表" else "已关闭该 Bot 的内置浏览器",
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = c.tertiaryInk,
+                                        color = c.secondaryInk,
                                     )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(CircleShape)
-                                            .background(c.appBackground.copy(alpha = 0.7f))
-                                            .padding(3.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        listOf("box" to "Boat 云端桌面", "vps" to "自建 VPS").forEach { (key, label) ->
-                                            val sel = currentCloudBackend == key
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(CircleShape)
-                                                    .background(if (sel) c.accent else Color.Transparent)
-                                                    .clickable(enabled = actionBusyLabel == null && !bot.isWorking) {
-                                                        if (!sel) scope.launch { switchCloudBackend(key) }
-                                                    }
-                                                    .padding(vertical = 7.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (sel) Color.White else c.secondaryInk,
-                                                )
+                                }
+                                Switch(
+                                    checked = bot.browser != false,
+                                    enabled = actionBusyLabel == null,
+                                    onCheckedChange = { next -> scope.launch { toggleBrowser(next) } },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.accent),
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "尚未加载到任何 Bot",
+                                fontSize = 14.sp,
+                                color = c.secondaryInk,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+
+                ComputerSheetTab.BROWSER -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (bot != null) {
+                            // 顶部导航 + 地址栏
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .alpha(if (browserControlling) 1f else 0.45f)
+                                        .grokLiquidInteractive(enabled = browserControlling, freeDrag = false) {
+                                            scope.launch { postBrowserSimpleAction("back") }
+                                        }
+                                        .clip(CircleShape)
+                                        .background(c.cardSurface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.ArrowBack, contentDescription = "后退", tint = c.primaryInk, modifier = Modifier.size(17.dp))
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .alpha(if (browserControlling) 1f else 0.45f)
+                                        .grokLiquidInteractive(enabled = browserControlling, freeDrag = false) {
+                                            scope.launch { postBrowserSimpleAction("forward") }
+                                        }
+                                        .clip(CircleShape)
+                                        .background(c.cardSurface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.ArrowForward, contentDescription = "前进", tint = c.primaryInk, modifier = Modifier.size(17.dp))
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .grokLiquidInteractive(freeDrag = false) {
+                                            if (browserControlling) {
+                                                scope.launch { postBrowserSimpleAction("reload") }
+                                            } else {
+                                                browserStreamNonce++
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3. 「内置浏览器开关」卡片
-                        val browserEnabled = bot.browser != false && (store.serverComputerConfig?.features?.browser != false)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(c.cardSurface)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = null,
-                                tint = c.secondaryInk,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "${bot.name} 的内置浏览器",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = c.primaryInk,
-                                )
-                                Text(
-                                    text = if (browserEnabled) "允许访问网页、阅读内容与辅助填表" else "已关闭该 Bot 的内置浏览器",
-                                    fontSize = 12.sp,
-                                    color = c.secondaryInk,
-                                )
-                            }
-                            Switch(
-                                checked = bot.browser != false,
-                                enabled = actionBusyLabel == null,
-                                onCheckedChange = { next ->
-                                    scope.launch { toggleBrowser(next) }
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = c.accent,
-                                ),
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "尚未加载到任何 Bot",
-                            fontSize = 14.sp,
-                            color = c.secondaryInk,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 56.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
-            } else {
-                // 「全部云机」总览标签页
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    if (loadingFleet && overviewRows.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 56.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(24.dp))
-                            Text("正在同步云电脑与 Bot 工作位置…", fontSize = 13.sp, color = c.secondaryInk)
-                        }
-                    } else {
-                        // 1. Boat 云端桌面实例
-                        FleetCardSection(title = "云端桌面（Boat）", icon = Icons.Rounded.Cloud) {
-                            val boats = boatsPayload?.instances.orEmpty()
-                            if (boats.isEmpty()) {
-                                Text(
-                                    text = if (boatsPayload?.configured == true) {
-                                        "暂无运行或已创建的云端桌面实例。"
-                                    } else {
-                                        "未配置 Boat 云端桌面（在电脑端设置配置后即可在这里统一开关与休眠）。"
-                                    },
-                                    fontSize = 13.sp,
-                                    color = c.secondaryInk,
-                                )
-                            } else {
-                                for (item in boats) {
-                                    val running = item.state.lowercase() in setOf("running", "ready", "started", "active")
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = item.ownerName ?: item.name,
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = c.primaryInk,
-                                            )
-                                            Text(
-                                                text = "${item.name} · ${localizedMachineState(item.state)}",
-                                                fontSize = 12.sp,
-                                                color = c.secondaryInk,
-                                            )
-                                        }
-                                        if (running) {
-                                            Text(
-                                                text = "休眠",
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = c.primaryInk,
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(c.raisedSurface)
-                                                    .clickable(enabled = item.inUse != true && actionBusyLabel == null) {
-                                                        scope.launch {
-                                                            actionBusyLabel = "正在休眠云端桌面…"
-                                                            try {
-                                                                store.sleepManagedBoat(item.boxId)
-                                                                reloadFleetInventory()
-                                                            } catch (e: Throwable) {
-                                                                errorMessage = e.localizedMessage
-                                                            } finally {
-                                                                actionBusyLabel = null
-                                                            }
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 11.dp, vertical = 5.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 2. 自建 VPS 实例
-                        val vpsList = vpsPayload?.instances.orEmpty()
-                        if (vpsList.isNotEmpty()) {
-                            FleetCardSection(title = "自建 VPS 云电脑", icon = Icons.Rounded.Dns) {
-                                for (item in vpsList) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 3.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = item.ownerName ?: item.name ?: item.containerName,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = c.primaryInk,
-                                        )
-                                        val stText = if (item.running == true) "运行中" else localizedMachineState(item.state ?: "stopped")
-                                        Text(
-                                            text = "${item.alias ?: "默认服务器"} · $stText",
-                                            fontSize = 12.sp,
-                                            color = c.secondaryInk,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3. 私有桌面（Local VM）
-                        val vmList = localVmInventory?.instances.orEmpty()
-                        if (vmList.isNotEmpty()) {
-                            FleetCardSection(title = "私有桌面（Local VM）", icon = Icons.Rounded.Inventory2) {
-                                for (item in vmList) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 3.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = item.botName ?: item.targetKey ?: "私有桌面",
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = c.primaryInk,
-                                        )
-                                        Text(
-                                            text = if (item.ready == true) "就绪" else localizedMachineState(item.container ?: "stopped"),
-                                            fontSize = 12.sp,
-                                            color = c.secondaryInk,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // 4. 全部 Bot 工作位置一览（点选切换管理）
-                        FleetCardSection(title = "全部 Bot 工作位置（点选切换管理）", icon = Icons.Rounded.DesktopWindows) {
-                            val rowByBot = remember(overviewRows) {
-                                val map = LinkedHashMap<String, BotComputerRow>()
-                                for (r in overviewRows) {
-                                    if (r.threadId == null && !map.containsKey(r.botId)) {
-                                        map[r.botId] = r
-                                    }
-                                }
-                                map
-                            }
-                            for (b in store.bots) {
-                                val row = rowByBot[b.id]
-                                val placeLabel = store.computerPlaceShortLabel(b)
-                                val autoResolved = row?.autoKind?.let(::localizedKind)
-                                val stateLabel = row?.let { localizedMachineState(it.state) }
-                                val subtitle = if (autoResolved != null && b.computer.isNullOrEmpty()) {
-                                    "自动 → $autoResolved" + (stateLabel?.let { " · $it" }.orEmpty())
-                                } else {
-                                    placeLabel + (stateLabel?.let { " · $it" }.orEmpty())
+                                        .clip(CircleShape)
+                                        .background(c.cardSurface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = c.primaryInk, modifier = Modifier.size(17.dp))
                                 }
 
                                 Row(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            selectedBotId = b.id
-                                            activeTab = ComputerSheetTab.SCREEN
-                                        }
-                                        .padding(vertical = 6.dp),
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .background(c.cardSurface)
+                                        .padding(horizontal = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    BotMascotAvatar(bot = b, store = store, size = 32.dp, working = b.isWorking)
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = b.name,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = c.primaryInk,
-                                        )
-                                        Text(
-                                            text = subtitle,
-                                            fontSize = 12.sp,
-                                            color = c.secondaryInk,
-                                        )
-                                    }
-                                    if (b.id == bot?.id) {
-                                        Text(
-                                            text = "当前",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = c.accent,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(c.accent.copy(alpha = 0.14f))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = null,
-                                        tint = c.tertiaryInk,
-                                        modifier = Modifier.size(18.dp),
+                                    Icon(Icons.Rounded.Language, contentDescription = null, tint = c.tertiaryInk, modifier = Modifier.size(14.dp))
+                                    BasicTextField(
+                                        value = browserUrlText,
+                                        onValueChange = { browserUrlText = it },
+                                        enabled = browserControlling,
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = c.primaryInk, fontSize = 13.sp),
+                                        cursorBrush = SolidColor(c.accent),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                        keyboardActions = KeyboardActions(
+                                            onGo = {
+                                                val raw = browserUrlText.trim()
+                                                if (raw.isNotEmpty()) {
+                                                    val target = if (raw.contains("://")) raw else "https://$raw"
+                                                    val vid = browserViewerId
+                                                    scope.launch {
+                                                        postBrowserAction(
+                                                            buildJsonObject {
+                                                                put("type", "navigate")
+                                                                put("url", target)
+                                                                if (!vid.isNullOrEmpty()) put("viewerId", vid)
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                        decorationBox = { inner ->
+                                            if (browserUrlText.isEmpty()) {
+                                                Text("输入网址回车跳转", fontSize = 13.sp, color = c.tertiaryInk)
+                                            }
+                                            inner()
+                                        },
                                     )
                                 }
                             }
+
+                            // 实时可交互画框
+                            val aspect = (browserDeviceWidth.toFloat() / browserDeviceHeight.coerceAtLeast(1).toFloat())
+                                .coerceIn(1.2f, 2.0f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(aspect)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(c.cardSurface)
+                                    .border(
+                                        width = if (browserControlling) 1.6.dp else 0.7.dp,
+                                        color = if (browserControlling) c.accent else c.hairline,
+                                        shape = RoundedCornerShape(16.dp),
+                                    )
+                                    .onSizeChanged { browserBoxSize = it },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val bmp = browserBitmap
+                                if (bmp != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .pointerInput(browserControlling, bmp, browserDeviceWidth, browserDeviceHeight, browserBoxSize) {
+                                                detectTapGestures { offset ->
+                                                    if (browserControlling) {
+                                                        val boxW = browserBoxSize.width.toFloat().coerceAtLeast(1f)
+                                                        val boxH = browserBoxSize.height.toFloat().coerceAtLeast(1f)
+                                                        val imgAspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+                                                        val boxAspect = boxW / boxH
+                                                        val renderedW: Float
+                                                        val renderedH: Float
+                                                        if (imgAspect > boxAspect) {
+                                                            renderedW = boxW
+                                                            renderedH = boxW / imgAspect
+                                                        } else {
+                                                            renderedH = boxH
+                                                            renderedW = boxH * imgAspect
+                                                        }
+                                                        val ox = (boxW - renderedW) * 0.5f
+                                                        val oy = (boxH - renderedH) * 0.5f
+                                                        val nx = ((offset.x - ox) / renderedW.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                                        val ny = ((offset.y - oy) / renderedH.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                                        val tx = (nx * browserDeviceWidth).roundToInt()
+                                                        val ty = (ny * browserDeviceHeight).roundToInt()
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        scope.launch { sendBrowserClick(tx, ty) }
+                                                    } else {
+                                                        fullscreenBitmap = bmp
+                                                        fullscreenTitle = "${bot.name} 的浏览器"
+                                                    }
+                                                }
+                                            },
+                                    ) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "${bot.name} 的浏览器",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.62f))
+                                                .padding(horizontal = 9.dp, vertical = 4.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (browserControlling) c.accent else c.success),
+                                            )
+                                            Text(
+                                                text = if (browserControlling) "已接管 · 轻点画面即可点击" else "实时同步中",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Color.White,
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(10.dp)
+                                                .grokLiquidInteractive(freeDrag = true, pressScale = 1.07f, maxStretch = 0.22f, maxShiftDp = 6f) {
+                                                    fullscreenBitmap = bmp
+                                                    fullscreenTitle = "${bot.name} 的浏览器"
+                                                }
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.62f))
+                                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.OpenInFull, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                            Text("全屏", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                                        }
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                                    ) {
+                                        if (browserConnecting || browserWaitingReason != null) {
+                                            CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(22.dp))
+                                            Text(
+                                                text = if (browserWaitingReason != null) "正在等待浏览器画面（$browserWaitingReason）…" else "正在连接 ${bot.name} 的实时浏览器画面…",
+                                                fontSize = 13.sp,
+                                                color = c.secondaryInk,
+                                            )
+                                        } else {
+                                            Icon(Icons.Rounded.Language, contentDescription = null, tint = c.accent, modifier = Modifier.size(26.dp))
+                                            Text(
+                                                text = browserErrorText ?: "${bot.name} 尚未打开浏览器页面",
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = c.primaryInk,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            Text(
+                                                text = "当 Bot 浏览网页或点下方「接管浏览器控制」时，实时画面会自动呈现在这里。",
+                                                fontSize = 12.sp,
+                                                color = c.secondaryInk,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .grokLiquidInteractive(freeDrag = false) { browserStreamNonce++ }
+                                                    .clip(CircleShape)
+                                                    .background(c.accent)
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                                Text("重新连接画面", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 控制工具条
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                QuickActionChip(
+                                    icon = Icons.Rounded.PanTool,
+                                    label = if (browserControlling) "交还给 ${bot.name}" else "接管浏览器控制",
+                                    primary = !browserControlling,
+                                    enabled = browserViewerId != null,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        scope.launch {
+                                            postBrowserSimpleAction(if (browserControlling) "release" else "take")
+                                        }
+                                    },
+                                )
+                                if (browserControlling) {
+                                    QuickActionChip(
+                                        icon = Icons.Rounded.Keyboard,
+                                        label = "输入",
+                                        primary = false,
+                                        enabled = true,
+                                        onClick = {
+                                            browserTypeInput = ""
+                                            showBrowserTypePrompt = true
+                                        },
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .grokLiquidInteractive(freeDrag = false) { scope.launch { sendBrowserWheel(-360) } }
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.cardSurface),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "向上滚动", tint = c.primaryInk, modifier = Modifier.size(18.dp))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .grokLiquidInteractive(freeDrag = false) { scope.launch { sendBrowserWheel(360) } }
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.cardSurface),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "向下滚动", tint = c.primaryInk, modifier = Modifier.size(18.dp))
+                                    }
+                                } else {
+                                    QuickActionChip(
+                                        icon = Icons.Rounded.RestartAlt,
+                                        label = "重启",
+                                        primary = false,
+                                        enabled = true,
+                                        onClick = { scope.launch { postBrowserSimpleAction("restart") } },
+                                    )
+                                }
+                            }
+
+                            if (browserHeld && !browserControlling) {
+                                Text(
+                                    text = "另一台设备正在接管此浏览器，点击「接管浏览器控制」可切换至本机。",
+                                    fontSize = 12.sp,
+                                    color = c.secondaryInk,
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                ComputerSheetTab.FLEET -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        if (loadingFleet && overviewRows.isEmpty()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = c.accent, modifier = Modifier.size(24.dp))
+                                Text("正在同步云电脑与 Bot 工作位置…", fontSize = 13.sp, color = c.secondaryInk)
+                            }
+                        } else {
+                            FleetCardSection(title = "云端桌面（Boat）", icon = Icons.Rounded.Cloud) {
+                                val boats = boatsPayload?.instances.orEmpty()
+                                if (boats.isEmpty()) {
+                                    Text(
+                                        text = if (boatsPayload?.configured == true) {
+                                            "暂无运行或已创建的云端桌面实例。"
+                                        } else {
+                                            "未配置 Boat 云端桌面（在电脑端设置配置后即可在这里统一开关与休眠）。"
+                                        },
+                                        fontSize = 13.sp,
+                                        color = c.secondaryInk,
+                                    )
+                                } else {
+                                    for (item in boats) {
+                                        val running = item.state.lowercase() in setOf("running", "ready", "started", "active")
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(item.ownerName ?: item.name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                                                Text("${item.name} · ${localizedMachineState(item.state)}", fontSize = 12.sp, color = c.secondaryInk)
+                                            }
+                                            if (running) {
+                                                Text(
+                                                    text = "休眠",
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = c.primaryInk,
+                                                    modifier = Modifier
+                                                        .grokLiquidInteractive(enabled = item.inUse != true && actionBusyLabel == null, freeDrag = false) {
+                                                            scope.launch {
+                                                                actionBusyLabel = "正在休眠云端桌面…"
+                                                                try {
+                                                                    store.sleepManagedBoat(item.boxId)
+                                                                    reloadFleetInventory()
+                                                                } catch (e: Throwable) {
+                                                                    errorMessage = e.localizedMessage
+                                                                } finally {
+                                                                    actionBusyLabel = null
+                                                                }
+                                                            }
+                                                        }
+                                                        .clip(CircleShape)
+                                                        .background(c.raisedSurface)
+                                                        .padding(horizontal = 11.dp, vertical = 5.5.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            val vpsList = vpsPayload?.instances.orEmpty()
+                            if (vpsList.isNotEmpty()) {
+                                FleetCardSection(title = "自建 VPS 云电脑", icon = Icons.Rounded.Dns) {
+                                    for (item in vpsList) {
+                                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(item.ownerName ?: item.name ?: item.containerName, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                                            val stText = if (item.running == true) "运行中" else localizedMachineState(item.state ?: "stopped")
+                                            Text("${item.alias ?: "默认服务器"} · $stText", fontSize = 12.sp, color = c.secondaryInk)
+                                        }
+                                    }
+                                }
+                            }
+
+                            val vmList = localVmInventory?.instances.orEmpty()
+                            if (vmList.isNotEmpty()) {
+                                FleetCardSection(title = "私有桌面（Local VM）", icon = Icons.Rounded.Inventory2) {
+                                    for (item in vmList) {
+                                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(item.botName ?: item.targetKey ?: "私有桌面", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                                            Text(if (item.ready == true) "就绪" else localizedMachineState(item.container ?: "stopped"), fontSize = 12.sp, color = c.secondaryInk)
+                                        }
+                                    }
+                                }
+                            }
+
+                            FleetCardSection(title = "全部 Bot 工作位置（点选切换管理）", icon = Icons.Rounded.DesktopWindows) {
+                                val rowByBot = remember(overviewRows) {
+                                    val map = LinkedHashMap<String, BotComputerRow>()
+                                    for (r in overviewRows) {
+                                        if (r.threadId == null && !map.containsKey(r.botId)) {
+                                            map[r.botId] = r
+                                        }
+                                    }
+                                    map
+                                }
+                                for (b in store.bots) {
+                                    val row = rowByBot[b.id]
+                                    val placeLabel = store.computerPlaceShortLabel(b)
+                                    val autoResolved = row?.autoKind?.let(::localizedKind)
+                                    val stateLabel = row?.let { localizedMachineState(it.state) }
+                                    val subtitle = if (autoResolved != null && b.computer.isNullOrEmpty()) {
+                                        "自动 → $autoResolved" + (stateLabel?.let { " · $it" }.orEmpty())
+                                    } else {
+                                        placeLabel + (stateLabel?.let { " · $it" }.orEmpty())
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .grokLiquidInteractive(freeDrag = false, pressScale = 1.025f, maxStretch = 0.12f, maxShiftDp = 5f) {
+                                                selectedBotId = b.id
+                                                activeTab = ComputerSheetTab.SCREEN
+                                            }
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                    ) {
+                                        BotMascotAvatar(bot = b, store = store, size = 32.dp, working = b.isWorking)
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(b.name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                                            Text(subtitle, fontSize = 12.sp, color = c.secondaryInk)
+                                        }
+                                        if (b.id == bot?.id) {
+                                            Text(
+                                                text = "当前",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = c.accent,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(c.accent.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = c.tertiaryInk, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
                 }
             }
         }
     }
 
+    // 确认切这台 Mac 弹窗
     if (pendingLocalAutoConfirm) {
         AlertDialog(
             onDismissRequest = { pendingLocalAutoConfirm = false },
@@ -1275,24 +1808,115 @@ fun BotComputerSheet(
                         pendingLocalAutoConfirm = false
                         scope.launch { applyPlaceSelection("local", acknowledgeLocalAuto = true) }
                     }
-                ) {
-                    Text("确认切换")
-                }
+                ) { Text("确认切换") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingLocalAutoConfirm = false }) {
-                    Text("取消")
-                }
+                TextButton(onClick = { pendingLocalAutoConfirm = false }) { Text("取消") }
             },
         )
     }
 
-    val fullBmp = previewBitmap
-    if (showFullscreenPreview && fullBmp != null) {
+    // Mac 桌面投屏伴侣配置弹窗
+    if (showHostBridgeConfig) {
+        AlertDialog(
+            onDismissRequest = { showHostBridgeConfig = false },
+            title = { Text("Mac 桌面实时投屏设置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "在 Mac 双击 scripts/start-mac-screen-bridge.command 开启只读投屏伴侣，把终端显示的口令粘贴到下方（同局域网地址留空会自动探测 :8801）。",
+                        fontSize = 12.sp,
+                        color = c.secondaryInk,
+                    )
+                    OutlinedTextField(
+                        value = draftHostScreenUrl,
+                        onValueChange = { draftHostScreenUrl = it },
+                        label = { Text("投屏地址（可选）") },
+                        placeholder = { Text("http://<Mac局域网地址>:8801") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draftHostScreenToken,
+                        onValueChange = { draftHostScreenToken = it },
+                        label = { Text("投屏口令（Bearer Token）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    hostScreenLastError?.takeIf { it.isNotEmpty() }?.let { err ->
+                        Text(err, fontSize = 12.sp, color = c.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !testingHostScreen,
+                    onClick = {
+                        val targetBot = bot ?: return@TextButton
+                        scope.launch {
+                            testingHostScreen = true
+                            store.saveHostScreenConfig(draftHostScreenUrl, draftHostScreenToken)
+                            captureHostScreenFrame(targetBot, silent = false)
+                            testingHostScreen = false
+                            if (hostScreenConnected) {
+                                showHostBridgeConfig = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (testingHostScreen) "连接中…" else "保存并连接")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHostBridgeConfig = false }) { Text("取消") }
+            },
+        )
+    }
+
+    // 向浏览器输入文字弹窗
+    if (showBrowserTypePrompt) {
+        AlertDialog(
+            onDismissRequest = { showBrowserTypePrompt = false },
+            title = { Text("向浏览器输入文字") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = browserTypeInput,
+                        onValueChange = { browserTypeInput = it },
+                        label = { Text("要发送的文字") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = browserTypePressEnter, onCheckedChange = { browserTypePressEnter = it })
+                        Text("发送后自动按回车（Enter）", fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = browserTypeInput.isNotEmpty() || browserTypePressEnter,
+                    onClick = {
+                        val text = browserTypeInput
+                        val enter = browserTypePressEnter
+                        showBrowserTypePrompt = false
+                        scope.launch { sendBrowserTypedText(text, enter) }
+                    }
+                ) { Text("发送") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBrowserTypePrompt = false }) { Text("取消") }
+            },
+        )
+    }
+
+    val fullBmp = fullscreenBitmap
+    if (fullBmp != null) {
         FullscreenBitmapDialog(
             bitmap = fullBmp,
-            title = "${bot?.name ?: "Bot"} 的屏幕",
-            onDismiss = { showFullscreenPreview = false },
+            title = fullscreenTitle.ifEmpty { "${bot?.name ?: "Bot"} 的屏幕" },
+            onDismiss = { fullscreenBitmap = null },
         )
     }
 }
@@ -1308,12 +1932,15 @@ private fun ScreenPlaceholderBody(
     actionBusyLabel: String?,
     canCaptureLiveScreen: Boolean,
     capturingFrame: Boolean,
+    hostScreenError: String?,
+    onOpenHostConfig: () -> Unit,
+    onOpenBrowserTab: () -> Unit,
     onProvisionCloud: () -> Unit,
     onLocalVmAction: (String, Boolean) -> Unit,
 ) {
     val c = LocalGrokColors.current
     Column(
-        modifier = Modifier.padding(16.dp),
+        modifier = Modifier.padding(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1328,14 +1955,42 @@ private fun ScreenPlaceholderBody(
             }
 
             resolvedSurface == "local" -> {
-                Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = c.accent, modifier = Modifier.size(28.dp))
+                Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = c.accent, modifier = Modifier.size(26.dp))
                 Text("当前正在使用你这台 Mac", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
                 Text(
-                    text = "${bot.name} 可直接使用你 Mac 上的窗口、应用与文件。本机实时屏幕预览仅在电脑端采集显示。",
-                    fontSize = 12.sp,
+                    text = hostScreenError ?: "在 Mac 双击启动只读桌面投屏伴侣后，即可在手机实时观看这台 Mac 的屏幕。",
+                    fontSize = 11.5.sp,
                     color = c.secondaryInk,
                     textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .grokLiquidInteractive(freeDrag = false, onClick = onOpenHostConfig)
+                            .clip(CircleShape)
+                            .background(c.accent)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Text("配置 Mac 投屏", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .grokLiquidInteractive(freeDrag = false, onClick = onOpenBrowserTab)
+                            .clip(CircleShape)
+                            .background(c.raisedSurface)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.Language, contentDescription = null, tint = c.primaryInk, modifier = Modifier.size(14.dp))
+                        Text("看内置浏览器", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.primaryInk)
+                    }
+                }
             }
 
             resolvedSurface == "cloud" -> {
@@ -1377,20 +2032,15 @@ private fun ScreenPlaceholderBody(
                     if (!isTeam) {
                         Row(
                             modifier = Modifier
+                                .grokLiquidInteractive(enabled = actionBusyLabel == null && !bot.isWorking, freeDrag = false, onClick = onProvisionCloud)
                                 .clip(CircleShape)
                                 .background(c.accent)
-                                .clickable(enabled = actionBusyLabel == null && !bot.isWorking, onClick = onProvisionCloud)
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = if (isAsleep) "唤醒云端桌面" else "启动云端桌面",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                            )
+                            Text(if (isAsleep) "唤醒云端桌面" else "启动云端桌面", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                         }
                     }
                 }
@@ -1413,35 +2063,42 @@ private fun ScreenPlaceholderBody(
                     val sharedMode = localVmStatus?.mode != "per-bot"
                     Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(c.accent)
-                            .clickable(enabled = actionBusyLabel == null && !bot.isWorking) {
+                            .grokLiquidInteractive(enabled = actionBusyLabel == null && !bot.isWorking, freeDrag = false) {
                                 onLocalVmAction(action, sharedMode)
                             }
+                            .clip(CircleShape)
+                            .background(c.accent)
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = if (container == "stopped") "启动私有桌面" else "创建私有桌面",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
+                        Text(if (container == "stopped") "启动私有桌面" else "创建私有桌面", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
                 }
             }
 
             resolvedSurface == "browser" -> {
-                Icon(Icons.Rounded.Language, contentDescription = null, tint = c.accent, modifier = Modifier.size(28.dp))
-                Text("当前仅使用内置浏览器", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                Icon(Icons.Rounded.Language, contentDescription = null, tint = c.accent, modifier = Modifier.size(26.dp))
+                Text("当前正在使用内置浏览器", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
                 Text(
-                    text = "${bot.name} 会通过内置浏览器访问网页与填写表单，不占用完整桌面。",
-                    fontSize = 12.sp,
+                    text = "${bot.name} 正在专属浏览器中浏览网页，可切到实时画面观看或接管操作。",
+                    fontSize = 11.5.sp,
                     color = c.secondaryInk,
                     textAlign = TextAlign.Center,
                 )
+                Row(
+                    modifier = Modifier
+                        .grokLiquidInteractive(freeDrag = false, onClick = onOpenBrowserTab)
+                        .clip(CircleShape)
+                        .background(c.accent)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text("查看实时浏览器画面", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
             }
 
             resolvedSurface == "off" -> {
@@ -1456,14 +2113,26 @@ private fun ScreenPlaceholderBody(
             }
 
             else -> {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.secondaryInk, modifier = Modifier.size(28.dp))
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.secondaryInk, modifier = Modifier.size(26.dp))
                 Text("自动分配工作位置", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
                 Text(
-                    text = "发消息后服务端会按任务需要自动选择内置浏览器、这台 Mac 或云端桌面。",
-                    fontSize = 12.sp,
+                    text = "发消息后服务端会自动选择内置浏览器、这台 Mac 或云端桌面；也可直看内置浏览器实时画面。",
+                    fontSize = 11.5.sp,
                     color = c.secondaryInk,
                     textAlign = TextAlign.Center,
                 )
+                Row(
+                    modifier = Modifier
+                        .grokLiquidInteractive(freeDrag = false, onClick = onOpenBrowserTab)
+                        .clip(CircleShape)
+                        .background(c.raisedSurface)
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Rounded.Language, contentDescription = null, tint = c.primaryInk, modifier = Modifier.size(14.dp))
+                    Text("打开实时浏览器画面", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.primaryInk)
+                }
             }
         }
     }
@@ -1481,10 +2150,11 @@ private fun QuickActionChip(
     val c = LocalGrokColors.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
+            .alpha(if (enabled) 1f else 0.45f)
+            .grokLiquidInteractive(enabled = enabled, freeDrag = false, onClick = onClick)
+            .clip(RoundedCornerShape(12.dp))
             .background(if (primary) c.accent else c.cardSurface)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 9.5.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1534,7 +2204,7 @@ private fun FleetCardSection(
 }
 
 @Composable
-private fun FullscreenBitmapDialog(
+fun FullscreenBitmapDialog(
     bitmap: Bitmap,
     title: String,
     onDismiss: () -> Unit,
@@ -1560,7 +2230,7 @@ private fun FullscreenBitmapDialog(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer(scaleX = scale, scaleY = scale)
-                    .transformable(transformState),
+                    .transformable(state = transformState),
             )
             Row(
                 modifier = Modifier
@@ -1570,46 +2240,45 @@ private fun FullscreenBitmapDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "关闭",
+                    text = title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
                     modifier = Modifier
+                        .size(36.dp)
+                        .grokLiquidInteractive(freeDrag = true, onClick = onDismiss)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = title,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.9f),
-                )
+                        .background(Color.White.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
             }
         }
     }
 }
 
-private fun surfaceBadgeText(surface: String, backend: String): String = when (surface) {
+private fun surfaceBadgeText(surface: String, cloudBackend: String): String = when (surface) {
     "local" -> "这台电脑"
-    "cloud" -> if (backend == "vps") "自建 VPS" else "云端桌面"
+    "cloud" -> if (cloudBackend == "vps") "自建 VPS" else "云端桌面"
     "vm" -> "私有桌面"
     "browser" -> "内置浏览器"
     "off" -> "已关闭"
     else -> "自动"
 }
 
-private fun selectedPlaceDescription(bot: WireBot, backend: String): String = when (bot.computer) {
+private fun selectedPlaceDescription(bot: WireBot, cloudBackend: String): String = when (bot.computer) {
     null, "" -> "按任务需要，自动使用内置浏览器、这台电脑上的私有桌面或这台电脑的屏幕。"
-    "cloud" -> if (backend == "vps") {
+    "cloud" -> if (cloudBackend == "vps") {
         "${bot.name} 会在你配置的自建 VPS 容器桌面中独立工作，不占用本机屏幕。"
     } else {
         "${bot.name} 会在专属的 Boat 云端桌面中独立工作，不占用你本机的键鼠和屏幕。"
     }
     "vm" -> "${bot.name} 会在你电脑本地的隔离容器私有桌面中运行，保护宿主机环境。"
-    "local" -> "${bot.name} 可以在这里使用你的文件和应用程序。"
+    "local" -> "${bot.name} 可以在这里使用你的文件和应用程序；开启 Mac 桌面投屏伴侣后即可在手机实时观看。"
     "browser" -> "${bot.name} 只使用自带的专属浏览器读取网页和填写表单。"
     "off" -> "已关闭电脑和浏览器工具，${bot.name} 仅进行纯对话与已授权接口操作。"
     else -> "${bot.name} 可以在这里使用你的文件和应用程序。"

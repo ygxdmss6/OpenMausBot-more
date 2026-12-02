@@ -2,7 +2,6 @@ package dev.openmausbot.android.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import dev.openmausbot.android.core.text.MarkdownBlock
 import dev.openmausbot.android.core.text.MarkdownBlockParser
 import dev.openmausbot.android.ui.theme.LocalGrokColors
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.delay
 
 /**
@@ -246,12 +246,12 @@ private fun CodeBlockCard(language: String?, code: String) {
             Spacer(modifier = Modifier.weight(1f))
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable {
+                    .grokLiquidInteractive(freeDrag = false) {
                         clipboard.setText(AnnotatedString(code))
                         copied = true
                     }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .clip(RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {

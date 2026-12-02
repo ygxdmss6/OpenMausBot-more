@@ -122,8 +122,26 @@ fun Modifier.grokFloatingGlass(
             spotColor = Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.14f),
         )
         .clip(shape)
-        .background(c.glassSurface, shape)
-        .border(0.75.dp, c.glassBorder, shape)
+        .background(
+            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(
+                    if (c.isDark) Color(0xF0222631) else Color(0xF8FFFFFF),
+                    c.glassSurface,
+                )
+            ),
+            shape = shape,
+        )
+        .border(
+            width = 0.8.dp,
+            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(
+                    if (c.isDark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.92f),
+                    c.glassBorder,
+                    Color.Black.copy(alpha = if (c.isDark) 0.26f else 0.08f),
+                )
+            ),
+            shape = shape,
+        )
 }
 
 @Composable

@@ -426,6 +426,163 @@ class APIClient(
 
     suspend fun fetchLocalVmInventory(): LocalVmInventoryPayload = getJson("/api/local-computer/instances")
 
+    suspend fun joinBotLocalVm(botId: String, threadId: String, controlLeaseId: String): ComputerJoinResponse {
+        val raw = executeRaw(
+            "POST",
+            "/api/bots/${encodeSegment(botId)}/local-computer/join",
+            query = mapOf("threadId" to threadId, "controlLeaseId" to controlLeaseId),
+            rawJsonBody = "{}",
+        )
+        return decode(raw)
+    }
+
+    /** 聊天流内 `kind == "screen"` 截图消息的标准鉴权路径。 */
+    fun screenMessageImagePath(threadId: String, messageId: String): String =
+        "/api/threads/${encodeSegment(threadId)}/messages/${encodeSegment(messageId)}/image"
+
+    /**
+     * 拉取「这台 Mac」本机实时桌面画面：
+     * 优先走用户指定的投屏桥接地址；否则依次尝试主服务端 `/api/host-screen` 与同主机 `:8801/api/host-screen`。
+     */
+    suspend fun fetchHostScreen(
+        customBaseUrl: String? = null,
+        customToken: String? = null,
+        maxWidth: Int = 1280,
+        quality: Int = 68,
+    ): HostScreenResponse = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<Pair<String, String?>>()
+        val trimmedCustom = customBaseUrl?.trim().orEmpty()
+        val trimmedToken = customToken?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveToken = trimmedToken ?: token
+
+        if (trimmedCustom.isNotEmpty()) {
+            val normalized = if (trimmedCustom.startsWith("http://", true) || trimmedCustom.startsWith("https://", true)) {
+                trimmedCustom.trimEnd('/')
+            } else {
+                "http://${trimmedCustom.trimEnd('/')}"
+            }
+            candidates.add(normalized to effectiveToken)
+        } else {
+            candidates.add(baseUrl.trimEnd('/') to (effectiveToken ?: token))
+            baseUrl.toHttpUrlOrNull()?.newBuilder()?.port(8801)?.encodedPath("/")?.query(null)?.build()?.toString()?.let {
+                candidates.add(it.trimEnd('/') to effectiveToken)
+            }
+        }
+
+        var lastError: Throwable = OpenMausBotApiException.ServerError(404, "尚未开启本机 Mac 桌面投屏服务")
+        for ((root, authToken) in candidates) {
+            val baseHttp = root.toHttpUrlOrNull() ?: continue
+            val path = if (baseHttp.encodedPath == "/" || baseHttp.encodedPath.isEmpty()) "/api/host-screen" else baseHttp.encodedPath
+            val finalUrl = baseHttp.newBuilder()
+                .encodedPath(path)
+                .setQueryParameter("maxWidth", maxWidth.toString())
+                .setQueryParameter("quality", quality.toString())
+                .setQueryParameter("format", "json")
+                .build()
+                .toString()
+            val reqBuilder = Request.Builder()
+                .url(finalUrl)
+                .get()
+                .header("Accept", "application/json")
+            if (!authToken.isNullOrEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $authToken")
+            }
+            try {
+                val raw = executeCallForString(reqBuilder.build())
+                return@withContext decode<HostScreenResponse>(raw)
+            } catch (e: OpenMausBotApiException.Unauthorized) {
+                lastError = e
+                if (trimmedCustom.isNotEmpty()) throw e
+            } catch (e: Throwable) {
+                lastError = e
+            }
+        }
+        throw lastError
+    }
+
+    // MARK: - Bot 内置浏览器实时交互流（v1 SSE + Action，原版服务端原生支持）
+
+    fun openBrowserLiveStream(
+        botId: String,
+        threadId: String?,
+        width: Int = 1080,
+        height: Int = 720,
+    ): Flow<BrowserLiveEvent> = callbackFlow {
+        val query = LinkedHashMap<String, String>()
+        query["width"] = width.toString()
+        query["height"] = height.toString()
+        if (!threadId.isNullOrEmpty()) query["threadId"] = threadId
+
+        val url = buildUrl("/api/bots/${encodeSegment(botId)}/browser/live", query)
+        if (url == null) {
+            close(OpenMausBotApiException.InvalidUrl())
+            return@callbackFlow
+        }
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+        token?.let { reqBuilder.header("Authorization", "Bearer $it") }
+
+        val call = streamClient.newCall(reqBuilder.build())
+        val job = launch(Dispatchers.IO) {
+            try {
+                call.execute().use { resp ->
+                    if (resp.code == 401 || resp.code == 403) {
+                        close(OpenMausBotApiException.Unauthorized("会话已过期或未授权"))
+                        return@launch
+                    }
+                    if (!resp.isSuccessful) {
+                        val rawErr = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                        val msg = runCatching { WireJson.decodeFromString<ErrorEnvelope>(rawErr).error }.getOrNull()
+                            ?.takeIf { it.isNotBlank() } ?: "浏览器实时流不可用（HTTP ${resp.code}）"
+                        close(OpenMausBotApiException.ServerError(resp.code, msg))
+                        return@launch
+                    }
+                    val input = resp.body?.byteStream()
+                    if (input == null) {
+                        close()
+                        return@launch
+                    }
+                    val decoder = SSEByteStreamDecoder()
+                    val buf = ByteArray(4096)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        val events = decoder.feed(buf, read)
+                        for (ev in events) {
+                            val decoded = BrowserLiveEvent.decode(ev.event, ev.data)
+                            if (decoded != null) {
+                                trySend(decoded)
+                            }
+                        }
+                    }
+                    close()
+                }
+            } catch (e: Throwable) {
+                if (!call.isCanceled()) close(e) else close()
+            }
+        }
+
+        awaitClose {
+            call.cancel()
+            job.cancel()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun postBrowserAction(botId: String, threadId: String?, body: JsonObject) {
+        val query = if (!threadId.isNullOrEmpty()) mapOf("threadId" to threadId) else emptyMap()
+        executeRaw(
+            "POST",
+            "/api/bots/${encodeSegment(botId)}/browser/action",
+            query = query,
+            rawJsonBody = WireJson.encodeToString(JsonObject.serializer(), body),
+        )
+    }
+
     fun resolveAbsoluteUrl(pathOrUrl: String): String {
         if (pathOrUrl.startsWith("http://", ignoreCase = true) || pathOrUrl.startsWith("https://", ignoreCase = true)) {
             return pathOrUrl
@@ -528,10 +685,10 @@ class APIClient(
 
     // MARK: - 逐字节 SSE 实时事件流
 
-    fun openEventStream(sinceCursor: String?): Flow<SSEFrameEnvelope> = callbackFlow {
+    fun openEventStream(sinceCursor: String?, includeScreens: Boolean = false): Flow<SSEFrameEnvelope> = callbackFlow {
         val query = LinkedHashMap<String, String>()
         query["frames"] = "thread"
-        query["screens"] = "off"
+        if (!includeScreens) query["screens"] = "off"
         if (!sinceCursor.isNullOrEmpty()) query["since"] = sinceCursor
 
         val url = buildUrl("/api/events", query)

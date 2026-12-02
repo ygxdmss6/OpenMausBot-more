@@ -47,6 +47,7 @@ import dev.openmausbot.android.ui.components.BotMascotPreview
 import dev.openmausbot.android.ui.components.BotPaletteSwatch
 import dev.openmausbot.android.ui.components.MascotSilhouette
 import dev.openmausbot.android.ui.theme.LocalGrokColors
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -119,17 +120,17 @@ fun PairingFlowScreen(store: AppStore) {
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // 主按钮：扫码一键配对
+            // 主按钮：扫码一键配对（液态随指形变）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (c.isDark) Color.White else Color(0xFF111318))
-                    .clickable(enabled = !pairing) {
+                    .grokLiquidInteractive(enabled = !pairing, freeDrag = false, pressScale = 1.045f, maxStretch = 0.20f, maxShiftDp = 8f) {
                         errorMessage = null
                         showScanner = true
-                    },
+                    }
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (c.isDark) Color.White else Color(0xFF111318)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -192,9 +193,7 @@ fun PairingFlowScreen(store: AppStore) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.accent.copy(alpha = if (pairing || addressInput.isBlank()) 0.5f else 1f))
-                        .clickable(enabled = !pairing && addressInput.isNotBlank()) {
+                        .grokLiquidInteractive(enabled = !pairing && addressInput.isNotBlank(), freeDrag = false, pressScale = 1.045f, maxStretch = 0.20f, maxShiftDp = 8f) {
                             scope.launch {
                                 pairing = true
                                 errorMessage = null
@@ -223,7 +222,9 @@ fun PairingFlowScreen(store: AppStore) {
                                     pairing = false
                                 }
                             }
-                        },
+                        }
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.accent.copy(alpha = if (pairing || addressInput.isBlank()) 0.5f else 1f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (pairing) {

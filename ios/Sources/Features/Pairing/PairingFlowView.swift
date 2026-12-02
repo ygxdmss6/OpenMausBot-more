@@ -45,6 +45,7 @@ struct PairingFlowView: View {
                         .foregroundStyle(Color.white)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+                    .buttonStyle(.grokLiquid(pressScale: 1.045, maxStretch: 0.20, maxShift: 8, cornerRadius: 16))
                     .disabled(isSubmitting)
 
                     // 手动输入表单
@@ -94,6 +95,7 @@ struct PairingFlowView: View {
                             .foregroundStyle(Color.white)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
+                        .buttonStyle(.grokLiquid(pressScale: 1.045, maxStretch: 0.20, maxShift: 8, cornerRadius: 14))
                         .disabled(isSubmitting || (codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                     .padding(18)

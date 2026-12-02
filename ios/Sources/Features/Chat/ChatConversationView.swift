@@ -63,6 +63,7 @@ struct ChatConversationView: View {
     @State private var showingBotModel = false
     @State private var showingBotComputer = false
     @State private var previewImagePath: String?
+    @State private var previewInlineImage: UIImage?
     @State private var rawMessageIds: Set<String> = []
     @State private var dictation = SpeechDictationController()
     @State private var isPinnedToBottom = true
@@ -120,6 +121,7 @@ struct ChatConversationView: View {
             if message.kind == "thinking" { return true }
             if message.kind == "options" && message.card != nil { return true }
             if message.kind == "activity" && message.tool != nil { return true }
+            if message.kind == "screen" && (message.hasImage == true || !(message.png?.isEmpty ?? true)) { return true }
             return false
         }
     }
@@ -247,6 +249,7 @@ struct ChatConversationView: View {
                                                 .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                                         }
                                     }
+                                    .buttonStyle(.grokLiquid(cornerRadius: 999))
                                     .padding(.vertical, 6)
                                     Spacer()
                                 }
@@ -470,7 +473,7 @@ struct ChatConversationView: View {
                                     .font(.system(size: 15))
                                     .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.grokLiquid(cornerRadius: 999))
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -507,6 +510,16 @@ struct ChatConversationView: View {
         ) {
             if let path = previewImagePath {
                 FullscreenImageView(path: path)
+            }
+        }
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { previewInlineImage != nil },
+                set: { if !$0 { previewInlineImage = nil } }
+            )
+        ) {
+            if let img = previewInlineImage {
+                LocalImageFullscreenViewer(image: img, title: "屏幕快照")
             }
         }
         .task(id: threadId) {
@@ -562,8 +575,7 @@ struct ChatConversationView: View {
     }
 
     private var backFloatingButton: some View {
-        Button {
-            Haptics.light()
+        GrokLiquidButton(pressScale: 1.08, maxStretch: 0.30, maxShift: 11) {
             dismiss()
         } label: {
             if otherUnreadCount > 0 {
@@ -591,13 +603,11 @@ struct ChatConversationView: View {
                     .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
             }
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("返回")
     }
 
     private var centerHeaderCapsule: some View {
-        Button {
-            Haptics.light()
+        GrokLiquidButton(pressScale: 1.06, maxStretch: 0.24, maxShift: 9) {
             if group != nil {
                 showingRoomSettings = true
             } else if bot != nil {
@@ -659,12 +669,10 @@ struct ChatConversationView: View {
             .frame(height: 44)
             .grokFloatingGlass(in: Capsule(), shadowRadius: 10, shadowY: 3)
         }
-        .buttonStyle(.plain)
     }
 
     private var computerFloatingButton: some View {
-        Button {
-            Haptics.light()
+        GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 11) {
             showingBotComputer = true
         } label: {
             Image(systemName: "desktopcomputer")
@@ -673,13 +681,11 @@ struct ChatConversationView: View {
                 .frame(width: 40, height: 40)
                 .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(group != nil ? "云电脑与工作位置总览" : "Bot 屏幕与工作位置")
     }
 
     private var trailingFloatingButton: some View {
-        Button {
-            Haptics.light()
+        GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 11) {
             if group != nil {
                 showingRoomSettings = true
             } else if bot != nil {
@@ -692,7 +698,6 @@ struct ChatConversationView: View {
                 .frame(width: 40, height: 40)
                 .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(group != nil ? "群聊设置" : "切换模型与速度")
     }
 
@@ -700,7 +705,7 @@ struct ChatConversationView: View {
 
     private func shouldShowTimestampDivider(prevAt: Double?, current: WireMessage) -> Bool {
         guard current.at > 0 else { return false }
-        guard current.kind == "text" || current.kind == "options" else { return false }
+        guard current.kind == "text" || current.kind == "options" || current.kind == "screen" else { return false }
         guard let prevAt, prevAt > 0 else { return true }
         let prevSec = prevAt > 10_000_000_000 ? prevAt / 1000.0 : prevAt
         let currSec = current.at > 10_000_000_000 ? current.at / 1000.0 : current.at
@@ -781,6 +786,8 @@ struct ChatConversationView: View {
         if message.kind == "options", let card = message.card {
             ApprovalCardView(threadId: threadId, message: message, card: card)
                 .frame(maxWidth: maxBubbleWidth, alignment: .leading)
+        } else if message.kind == "screen" {
+            screenSnapshotRow(message, maxBubbleWidth: maxBubbleWidth)
         } else if message.kind == "activity",
                   let tool = message.tool,
                   let handoff = ActivityHelpers.resolveHandoff(message: message, tool: tool, bots: store.bots) {
@@ -854,7 +861,7 @@ struct ChatConversationView: View {
                                         .frame(maxWidth: 240, maxHeight: 220)
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.10, maxShift: 5, cornerRadius: 12))
                                 }
                             }
                         }
@@ -881,7 +888,7 @@ struct ChatConversationView: View {
                                     .foregroundStyle(GrokTheme.accent)
                                     .clipShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.grokLiquid(cornerRadius: 999))
                             }
                         }
 
@@ -1011,7 +1018,7 @@ struct ChatConversationView: View {
                                 .background(GrokTheme.raisedSurface(scheme))
                                 .clipShape(Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.grokLiquid(cornerRadius: 999))
                         }
                     }
                     .padding(.leading, (!message.isUser && group != nil) ? 28 : 4)
@@ -1020,19 +1027,74 @@ struct ChatConversationView: View {
         }
     }
 
+    /// 聊天流内联屏幕快照卡片（`kind == "screen"`）：支持内联 base64 与带鉴权快照拉取，轻点全屏双指缩放。
+    private func screenSnapshotRow(_ message: WireMessage, maxBubbleWidth: CGFloat) -> some View {
+        let inlineImg = message.png.flatMap { $0.isEmpty ? nil : store.decodeBase64Image($0) }
+        let remotePath = store.screenMessageImagePath(threadId: threadId, messageId: message.id)
+        return HStack(alignment: .bottom, spacing: 8) {
+            if group != nil {
+                Color.clear.frame(width: 20, height: 1)
+            }
+            Button {
+                if let inlineImg {
+                    previewInlineImage = inlineImg
+                } else {
+                    previewImagePath = remotePath
+                }
+            } label: {
+                ZStack(alignment: .topLeading) {
+                    Group {
+                        if let inlineImg {
+                            Image(uiImage: inlineImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            AuthenticatedImageView(path: remotePath, contentMode: .fill) {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(GrokTheme.cardSurface(scheme))
+                                    .overlay(ProgressView())
+                            }
+                        }
+                    }
+                    .frame(width: min(maxBubbleWidth, 260), height: 162)
+                    .clipped()
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("屏幕快照")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.58))
+                    .clipShape(Capsule())
+                    .padding(8)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .stroke(GrokTheme.hairline(scheme), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.10, maxShift: 5, cornerRadius: 15))
+            Spacer(minLength: 10)
+        }
+    }
+
     private func failedSendBubbleRow(_ item: FailedSendItem, maxBubbleWidth: CGFloat) -> some View {
         VStack(alignment: .trailing, spacing: 5) {
             HStack(alignment: .center, spacing: 8) {
                 Spacer(minLength: 32)
                 Button {
-                    Haptics.light()
                     Task { await store.retryFailedSend(threadId: item.threadId, sendId: item.sendId) }
                 } label: {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 20))
                         .foregroundStyle(.red)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
                 .accessibilityLabel("重新发送")
 
                 Text(item.text.isEmpty ? "（附件消息）" : item.text)
@@ -1055,12 +1117,11 @@ struct ChatConversationView: View {
                     .foregroundStyle(.red.opacity(0.9))
                     .lineLimit(2)
                 Button("重发") {
-                    Haptics.light()
                     Task { await store.retryFailedSend(threadId: item.threadId, sendId: item.sendId) }
                 }
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(GrokTheme.accent)
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
 
                 Button("编辑") {
                     if !item.text.isEmpty {
@@ -1074,14 +1135,14 @@ struct ChatConversationView: View {
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
 
                 Button("删除") {
                     store.dismissFailedSend(threadId: item.threadId, sendId: item.sendId)
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
             }
             .padding(.trailing, 4)
         }
@@ -1113,8 +1174,7 @@ struct ChatConversationView: View {
     // MARK: - 一键回到底部液态毛玻璃悬浮钮
 
     private var scrollToBottomButton: some View {
-        Button {
-            Haptics.light()
+        GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 11) {
             forceScrollToken += 1
         } label: {
             if unreadBelowCount > 0 {
@@ -1138,7 +1198,6 @@ struct ChatConversationView: View {
                     .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
             }
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("回到底部")
     }
 
@@ -1182,7 +1241,7 @@ struct ChatConversationView: View {
                             .font(.system(size: 14))
                             .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
                 }
                 .padding(.horizontal, 18)
             }
@@ -1237,8 +1296,7 @@ struct ChatConversationView: View {
                         Spacer(minLength: 4)
 
                         if isHead && !item.steering {
-                            Button {
-                                Haptics.light()
+                            GrokLiquidButton(pressScale: 1.07, maxStretch: 0.24, maxShift: 7) {
                                 Task { await store.steerPendingQueued(target: target, queueId: item.queueId, quiet: false) }
                             } label: {
                                 Text("插话")
@@ -1249,10 +1307,9 @@ struct ChatConversationView: View {
                                     .background(GrokTheme.accent)
                                     .clipShape(Capsule())
                             }
-                            .buttonStyle(.plain)
 
                             if isWorking {
-                                Button {
+                                GrokLiquidButton(pressScale: 1.07, maxStretch: 0.24, maxShift: 7) {
                                     Haptics.medium()
                                     Task { await store.interruptAndSendPendingQueued(for: target) }
                                 } label: {
@@ -1264,11 +1321,10 @@ struct ChatConversationView: View {
                                         .background(GrokTheme.raisedSurface(scheme))
                                         .clipShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
 
-                        Button {
+                        GrokLiquidButton(pressScale: 1.09, maxStretch: 0.26, maxShift: 6) {
                             Task {
                                 if let cancelledText = await store.cancelPendingQueued(target: target, queueId: item.queueId) {
                                     let clean = AttachmentMarkup.split(cancelledText).displayText
@@ -1283,7 +1339,6 @@ struct ChatConversationView: View {
                                 .font(.system(size: 16))
                                 .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                         }
-                        .buttonStyle(.plain)
                         .accessibilityLabel("撤回并编辑")
                     }
 
@@ -1330,7 +1385,7 @@ struct ChatConversationView: View {
                         .padding(.vertical, 6)
                         .grokFloatingGlass(in: Capsule(), shadowRadius: 6, shadowY: 2)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
                 }
             }
             .padding(.horizontal, 16)
@@ -1357,7 +1412,7 @@ struct ChatConversationView: View {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
                 }
                 .padding(.horizontal, 18)
             }
@@ -1378,7 +1433,7 @@ struct ChatConversationView: View {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 13))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.grokLiquid(cornerRadius: 999))
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -1393,7 +1448,7 @@ struct ChatConversationView: View {
             let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
 
             HStack(alignment: .bottom, spacing: 10) {
-                // 内嵌左侧：34×34 圆形浅灰 `+` 选图按钮
+                // 内嵌左侧：34×34 圆形浅灰 `+` 选图按钮（液态按压拉成椭圆）
                 PhotosPicker(selection: $selectedPhotoItems, maxSelectionCount: 4, matching: .images) {
                     ZStack {
                         Circle()
@@ -1410,6 +1465,7 @@ struct ChatConversationView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .grokLiquidTouch(pressScale: 1.09, maxStretch: 0.30, maxShift: 10)
                 .disabled(uploadingImage)
                 .accessibilityLabel("添加图片")
 
@@ -1425,11 +1481,10 @@ struct ChatConversationView: View {
                 .foregroundStyle(GrokTheme.primaryInk(scheme))
                 .padding(.vertical, 7)
 
-                // 内嵌右侧：34×34 三态智能圆钮（录音停止 / 发送 / 停止生成 / 原生语音听写麦克风）
+                // 内嵌右侧：34×34 三态智能液态圆钮（录音停止 / 发送 / 停止生成 / 原生语音听写麦克风）
                 if dictation.isRecording {
-                    Button {
+                    GrokLiquidButton(pressScale: 1.10, maxStretch: 0.32, maxShift: 11) {
                         dictation.stop()
-                        Haptics.light()
                     } label: {
                         ZStack {
                             Circle()
@@ -1440,10 +1495,9 @@ struct ChatConversationView: View {
                                 .frame(width: 11, height: 11)
                         }
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel("停止语音输入")
                 } else if canSend {
-                    Button {
+                    GrokLiquidButton(pressScale: 1.10, maxStretch: 0.32, maxShift: 11) {
                         Task { await sendCurrentDraft() }
                     } label: {
                         ZStack {
@@ -1456,10 +1510,9 @@ struct ChatConversationView: View {
                         }
                     }
                     .disabled(uploadingImage)
-                    .buttonStyle(.plain)
                     .accessibilityLabel("发送消息")
                 } else if isWorking {
-                    Button {
+                    GrokLiquidButton(pressScale: 1.10, maxStretch: 0.32, maxShift: 11) {
                         Haptics.medium()
                         Task { await store.stopWorking(for: target) }
                     } label: {
@@ -1472,10 +1525,9 @@ struct ChatConversationView: View {
                                 .frame(width: 11, height: 11)
                         }
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel("停止生成")
                 } else {
-                    Button {
+                    GrokLiquidButton(pressScale: 1.10, maxStretch: 0.32, maxShift: 11) {
                         composerFocused = false
                         dictation.toggle(existingDraft: draftText) { spoken in
                             draftText = spoken
@@ -1490,7 +1542,6 @@ struct ChatConversationView: View {
                                 .foregroundStyle(GrokTheme.secondaryInk(scheme))
                         }
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel("语音输入")
                 }
             }

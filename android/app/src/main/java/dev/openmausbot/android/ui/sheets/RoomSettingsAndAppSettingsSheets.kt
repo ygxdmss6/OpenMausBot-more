@@ -61,6 +61,8 @@ import dev.openmausbot.android.state.ConnectionState
 import dev.openmausbot.android.ui.components.BotMascotAvatar
 import dev.openmausbot.android.ui.components.RoomAvatar
 import dev.openmausbot.android.ui.theme.LocalGrokColors
+import dev.openmausbot.android.ui.theme.grokFloatingGlass
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -138,9 +140,8 @@ fun RoomSettingsSheet(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable(onClick = onDismiss),
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
+                        .grokFloatingGlass(CircleShape, elevation = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.primaryInk, modifier = Modifier.size(18.dp))
@@ -154,9 +155,7 @@ fun RoomSettingsSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = c.accent,
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(c.accent.copy(alpha = 0.12f))
-                        .clickable(enabled = !saving && name.trim().isNotEmpty()) {
+                        .grokLiquidInteractive(enabled = !saving && name.trim().isNotEmpty(), freeDrag = true, pressScale = 1.08f, maxStretch = 0.28f) {
                             saving = true
                             errorMsg = null
                             scope.launch {
@@ -182,6 +181,8 @@ fun RoomSettingsSheet(
                                 }
                             }
                         }
+                        .clip(CircleShape)
+                        .background(c.accent.copy(alpha = 0.12f))
                         .padding(horizontal = 13.dp, vertical = 6.dp),
                 )
             }
@@ -207,11 +208,11 @@ fun RoomSettingsSheet(
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.accent)
-                                .clickable(enabled = !uploadingAvatar) {
+                                .grokLiquidInteractive(enabled = !uploadingAvatar, freeDrag = false) {
                                     avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 }
+                                .clip(CircleShape)
+                                .background(c.accent)
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                         if (!group.avatarUrl.isNullOrEmpty()) {
@@ -220,13 +221,13 @@ fun RoomSettingsSheet(
                                 fontSize = 12.5.sp,
                                 color = c.secondaryInk,
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(c.raisedSurface)
-                                    .clickable {
+                                    .grokLiquidInteractive(freeDrag = false) {
                                         scope.launch {
                                             runCatching { store.updateGroup(group.id, GroupPatchPayload(clearAvatarUrl = true)) }
                                         }
                                     }
+                                    .clip(CircleShape)
+                                    .background(c.raisedSurface)
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
@@ -248,9 +249,9 @@ fun RoomSettingsSheet(
                         fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (sel) Color.White else c.primaryInk,
                         modifier = Modifier
+                            .grokLiquidInteractive(freeDrag = false) { responderKind = k }
                             .clip(CircleShape)
                             .background(if (sel) c.accent else c.cardSurface)
-                            .clickable { responderKind = k }
                             .padding(horizontal = 13.dp, vertical = 8.dp),
                     )
                 }
@@ -264,9 +265,11 @@ fun RoomSettingsSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .grokLiquidInteractive(freeDrag = false, pressScale = 1.025f, maxStretch = 0.12f, maxShiftDp = 4f) {
+                                onOpenBotModel(m.id)
+                            }
                             .clip(RoundedCornerShape(14.dp))
                             .background(c.cardSurface)
-                            .clickable { onOpenBotModel(m.id) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -278,9 +281,11 @@ fun RoomSettingsSheet(
                         }
                         Row(
                             modifier = Modifier
+                                .grokLiquidInteractive(freeDrag = false, pressScale = 1.07f, maxStretch = 0.24f) {
+                                    onOpenBotComputer(m.id)
+                                }
                                 .clip(CircleShape)
                                 .background(c.raisedSurface)
-                                .clickable { onOpenBotComputer(m.id) }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -306,9 +311,11 @@ fun RoomSettingsSheet(
                             fontWeight = FontWeight.Medium,
                             color = if (held) c.accent else c.secondaryInk,
                             modifier = Modifier
+                                .grokLiquidInteractive(freeDrag = false, pressScale = 1.07f, maxStretch = 0.24f) {
+                                    scope.launch { store.setGroupHold(group.id, m.id, !held) }
+                                }
                                 .clip(CircleShape)
                                 .background(if (held) c.accent.copy(alpha = 0.14f) else c.raisedSurface)
-                                .clickable { scope.launch { store.setGroupHold(group.id, m.id, !held) } }
                                 .padding(horizontal = 9.dp, vertical = 5.dp),
                         )
                     }
@@ -325,14 +332,14 @@ fun RoomSettingsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) c.accent.copy(alpha = 0.12f) else c.cardSurface)
-                                .clickable {
+                                .grokLiquidInteractive(freeDrag = false, pressScale = 1.03f, maxStretch = 0.14f) {
                                     scope.launch {
                                         store.switchGroupTask(group.id, t.threadId)
                                         onDismiss()
                                     }
                                 }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) c.accent.copy(alpha = 0.12f) else c.cardSurface)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -389,9 +396,8 @@ fun AppSettingsSheet(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable(onClick = onDismiss),
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
+                        .grokFloatingGlass(CircleShape, elevation = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.primaryInk, modifier = Modifier.size(18.dp))
@@ -442,9 +448,11 @@ fun AppSettingsSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.035f, maxStretch = 0.14f, maxShiftDp = 5f) {
+                        onOpenBotComputer(store.heroBot?.id, ComputerSheetTab.FLEET)
+                    }
                     .clip(RoundedCornerShape(16.dp))
                     .background(c.cardSurface)
-                    .clickable { onOpenBotComputer(store.heroBot?.id, ComputerSheetTab.FLEET) }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -517,9 +525,7 @@ fun AppSettingsSheet(
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.accent)
-                            .clickable(enabled = lanInput.isNotBlank()) {
+                            .grokLiquidInteractive(enabled = lanInput.isNotBlank(), freeDrag = false) {
                                 val target = lanInput.trim()
                                 scope.launch {
                                     try {
@@ -531,6 +537,8 @@ fun AppSettingsSheet(
                                     }
                                 }
                             }
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.accent)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     )
                 }
@@ -543,8 +551,11 @@ fun AppSettingsSheet(
                             contentDescription = "删除备用线路",
                             tint = c.tertiaryInk,
                             modifier = Modifier
-                                .size(18.dp)
-                                .clickable { store.removeFallbackEndpoint(fb) },
+                                .size(22.dp)
+                                .grokLiquidInteractive(freeDrag = false, pressScale = 1.10f, maxStretch = 0.24f) {
+                                    store.removeFallbackEndpoint(fb)
+                                }
+                                .padding(2.dp),
                         )
                     }
                 }
@@ -554,12 +565,14 @@ fun AppSettingsSheet(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.accent,
-                    modifier = Modifier.clickable {
-                        scope.launch {
-                            store.reselectFastestEndpoint()
-                            statusTip = "已完成全线路测速切换"
+                    modifier = Modifier
+                        .grokLiquidInteractive(freeDrag = false) {
+                            scope.launch {
+                                store.reselectFastestEndpoint()
+                                statusTip = "已完成全线路测速切换"
+                            }
                         }
-                    },
+                        .padding(vertical = 2.dp),
                 )
             }
 
@@ -582,9 +595,7 @@ fun AppSettingsSheet(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(CircleShape)
-                                .background(c.accent)
-                                .clickable(enabled = !speedingUp) {
+                                .grokLiquidInteractive(enabled = !speedingUp, freeDrag = false) {
                                     speedingUp = true
                                     scope.launch {
                                         val changed = store.applyFastSpeedToAllBots(lvl)
@@ -592,6 +603,8 @@ fun AppSettingsSheet(
                                         statusTip = if (changed > 0) "已为 $changed 个 Bot 切换加速配置" else "所有 Bot 已处于最佳加速档"
                                     }
                                 }
+                                .clip(CircleShape)
+                                .background(c.accent)
                                 .padding(vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -613,9 +626,9 @@ fun AppSettingsSheet(
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (sel) Color.White else c.primaryInk,
                             modifier = Modifier
+                                .grokLiquidInteractive(freeDrag = false) { store.updateAppearance(mode) }
                                 .clip(CircleShape)
                                 .background(if (sel) c.accent else c.cardSurface)
-                                .clickable { store.updateAppearance(mode) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                         )
                     }
@@ -631,12 +644,12 @@ fun AppSettingsSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.cardSurface)
-                        .clickable {
+                        .grokLiquidInteractive(freeDrag = false) {
                             store.clearImageCache()
                             statusTip = "已清空图片内存缓存"
                         }
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.cardSurface)
                         .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -645,12 +658,12 @@ fun AppSettingsSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.danger.copy(alpha = 0.12f))
-                        .clickable {
+                        .grokLiquidInteractive(freeDrag = false) {
                             store.signOutCurrentServer()
                             onDismiss()
                         }
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.danger.copy(alpha = 0.12f))
                         .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {

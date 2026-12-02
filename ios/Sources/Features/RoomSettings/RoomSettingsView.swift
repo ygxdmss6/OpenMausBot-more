@@ -134,7 +134,7 @@ struct RoomSettingsView: View {
                                         }
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.14, maxShift: 5, cornerRadius: 10))
                                 Spacer()
                                 Button {
                                     Haptics.light()
@@ -153,7 +153,7 @@ struct RoomSettingsView: View {
                                     .background(GrokTheme.accent.opacity(0.12))
                                     .clipShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.grokLiquid(cornerRadius: 999))
 
                                 Toggle(
                                     "",

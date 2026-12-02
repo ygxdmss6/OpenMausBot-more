@@ -60,6 +60,7 @@ struct ApprovalCardView: View {
                                 .foregroundStyle(.white)
                                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
+                        .buttonStyle(.grokLiquid(cornerRadius: 11))
 
                         if card.allowSession == true {
                             Button {
@@ -73,6 +74,7 @@ struct ApprovalCardView: View {
                                     .foregroundStyle(GrokTheme.primaryInk(scheme))
                                     .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
+                            .buttonStyle(.grokLiquid(cornerRadius: 11))
                         }
 
                         Button {
@@ -86,6 +88,7 @@ struct ApprovalCardView: View {
                                 .foregroundStyle(.red)
                                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
+                        .buttonStyle(.grokLiquid(cornerRadius: 11))
                     }
                     .disabled(busy)
                 } else {
@@ -109,6 +112,7 @@ struct ApprovalCardView: View {
                                 .background(GrokTheme.raisedSurface(scheme))
                                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
+                            .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.14, maxShift: 5, cornerRadius: 11))
                             .disabled(busy)
                         }
 
@@ -131,6 +135,7 @@ struct ApprovalCardView: View {
                                 .background(GrokTheme.accent)
                                 .foregroundStyle(.white)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .buttonStyle(.grokLiquid(cornerRadius: 10))
                                 .disabled(busy || answerInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
                         }
@@ -361,7 +366,7 @@ struct HandoffActivityRowView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.grokLiquid(pressScale: 1.04, maxStretch: 0.16, maxShift: 5, cornerRadius: 999))
 
             if expanded && hasDetails {
                 ActivityStepDetailBox(tool: tool)
@@ -417,7 +422,7 @@ struct CollapsedActivityRunView: View {
                     .background(expanded ? GrokTheme.cardSurface(scheme) : GrokTheme.cardSurface(scheme).opacity(0.65))
                     .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
 
                 if expanded {
                     ActivityStepsCard(
@@ -504,7 +509,7 @@ struct LiveWorkingActivityView: View {
                     .clipShape(Capsule())
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
 
                 if expanded && canExpand {
                     ActivityStepsCard(
@@ -571,7 +576,7 @@ private struct ActivityStepsCard: View {
                         .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                         .padding(.bottom, 2)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
             }
 
             ForEach(displayedSteps) { msg in
@@ -610,7 +615,7 @@ private struct ActivityStepsCard: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.grokLiquid(pressScale: 1.02, maxStretch: 0.10, maxShift: 4, cornerRadius: 8))
 
                         if isOpen && hasDetail {
                             ActivityStepDetailBox(tool: tool)

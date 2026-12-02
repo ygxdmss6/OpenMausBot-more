@@ -162,8 +162,10 @@ private struct CodeBlockCardView: View {
                     }
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(copied ? Color.green : Color.white.opacity(0.8))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 8))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)

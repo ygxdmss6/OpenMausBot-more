@@ -76,6 +76,7 @@ import dev.openmausbot.android.core.models.WireTool
 import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.ui.components.BotMascotAvatar
 import dev.openmausbot.android.ui.theme.LocalGrokColors
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -179,9 +180,9 @@ fun ApprovalCard(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .grokLiquidInteractive(enabled = !busy, freeDrag = false) { submit(reqId, "allow", always = false) }
                             .clip(RoundedCornerShape(11.dp))
                             .background(c.accent)
-                            .clickable(enabled = !busy) { submit(reqId, "allow", always = false) }
                             .padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -190,9 +191,9 @@ fun ApprovalCard(
                     if (card.allowSession == true) {
                         Box(
                             modifier = Modifier
+                                .grokLiquidInteractive(enabled = !busy, freeDrag = false) { submit(reqId, "allow", always = true) }
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(c.raisedSurface)
-                                .clickable(enabled = !busy) { submit(reqId, "allow", always = true) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -201,9 +202,9 @@ fun ApprovalCard(
                     }
                     Box(
                         modifier = Modifier
+                            .grokLiquidInteractive(enabled = !busy, freeDrag = false) { submit(reqId, "deny", always = false) }
                             .clip(RoundedCornerShape(11.dp))
                             .background(c.danger.copy(alpha = 0.12f))
-                            .clickable(enabled = !busy) { submit(reqId, "deny", always = false) }
                             .padding(horizontal = 14.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -216,9 +217,11 @@ fun ApprovalCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .grokLiquidInteractive(enabled = !busy, freeDrag = false, pressScale = 1.04f, maxStretch = 0.16f) {
+                                    submit(reqId, "answer", message = opt)
+                                }
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(c.raisedSurface)
-                                .clickable(enabled = !busy) { submit(reqId, "answer", message = opt) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -264,11 +267,11 @@ fun ApprovalCard(
                             val canReply = answerInput.trim().isNotEmpty() && !busy
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(c.accent.copy(alpha = if (canReply) 1f else 0.45f))
-                                    .clickable(enabled = canReply) {
+                                    .grokLiquidInteractive(enabled = canReply, freeDrag = false) {
                                         submit(reqId, "answer", message = answerInput.trim())
                                     }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.accent.copy(alpha = if (canReply) 1f else 0.45f))
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                             ) {
                                 Text("发送", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
@@ -442,8 +445,8 @@ internal fun HandoffActivityRow(
     ) {
         Row(
             modifier = Modifier
+                .grokLiquidInteractive(enabled = hasDetails, freeDrag = false) { expanded = !expanded }
                 .clip(CircleShape)
-                .clickable(enabled = hasDetails) { expanded = !expanded }
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -504,12 +507,12 @@ internal fun CollapsedActivityRunCard(
     ) {
         Row(
             modifier = Modifier
-                .clip(CircleShape)
-                .background(if (expanded) c.cardSurface else c.cardSurface.copy(alpha = 0.65f))
-                .clickable {
+                .grokLiquidInteractive(freeDrag = false) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     expanded = !expanded
                 }
+                .clip(CircleShape)
+                .background(if (expanded) c.cardSurface else c.cardSurface.copy(alpha = 0.65f))
                 .padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -619,12 +622,12 @@ internal fun LiveWorkingActivityBox(
     ) {
         Row(
             modifier = Modifier
-                .clip(CircleShape)
-                .background(if (expanded) c.cardSurface else Color.Transparent)
-                .clickable(enabled = canExpand) {
+                .grokLiquidInteractive(enabled = canExpand, freeDrag = false) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     expanded = !expanded
                 }
+                .clip(CircleShape)
+                .background(if (expanded) c.cardSurface else Color.Transparent)
                 .padding(horizontal = if (expanded) 12.dp else 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -706,7 +709,7 @@ private fun ActivityStepsCard(
                 fontWeight = FontWeight.Medium,
                 color = c.tertiaryInk,
                 modifier = Modifier
-                    .clickable { showAllSteps = true }
+                    .grokLiquidInteractive(freeDrag = false) { showAllSteps = true }
                     .padding(bottom = 2.dp),
             )
         }
@@ -720,7 +723,9 @@ private fun ActivityStepsCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = hasDetail) { onToggleStep(msg.id) }
+                        .grokLiquidInteractive(enabled = hasDetail, freeDrag = false, pressScale = 1.03f, maxStretch = 0.14f) {
+                            onToggleStep(msg.id)
+                        }
                         .padding(vertical = 1.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -888,9 +893,9 @@ fun FullscreenImageOverlay(
                 .statusBarsPadding()
                 .padding(16.dp)
                 .size(44.dp)
+                .grokLiquidInteractive(freeDrag = true, pressScale = 1.10f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.18f))
-                .clickable(onClick = onDismiss),
+                .background(Color.White.copy(alpha = 0.18f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

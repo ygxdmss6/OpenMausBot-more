@@ -131,6 +131,11 @@ extension Color {
 
 @MainActor
 enum Haptics {
+    static func soft() {
+        let gen = UIImpactFeedbackGenerator(style: .soft)
+        gen.impactOccurred(intensity: 0.72)
+    }
+
     static func light() {
         let gen = UIImpactFeedbackGenerator(style: .light)
         gen.impactOccurred()
@@ -152,7 +157,7 @@ enum Haptics {
     }
 }
 
-/// 原版 Grok Bot 液态毛玻璃悬浮容器修饰器（统一顶栏圆钮、标题胶囊、悬浮搜索栏与输入胶囊质感）。
+/// 原版 Grok Bot / iOS 26 液态毛玻璃悬浮容器修饰器（带顶部镜面折射高光描边与柔和通透层次）。
 struct GrokFloatingGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     let shape: S
@@ -165,12 +170,34 @@ struct GrokFloatingGlassModifier<S: Shape>: ViewModifier {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     shape.fill(GrokTheme.glassTint(scheme))
+                    // 顶部柔和液态受光面
+                    shape.fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(scheme == .dark ? 0.14 : 0.45),
+                                Color.white.opacity(0.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
                 }
             }
             .clipShape(shape)
             .overlay(
                 shape
-                    .stroke(GrokTheme.glassBorder(scheme), lineWidth: 0.65)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(scheme == .dark ? 0.30 : 0.85),
+                                GrokTheme.glassBorder(scheme),
+                                Color.black.opacity(scheme == .dark ? 0.25 : 0.08),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
+                    )
             )
             .shadow(color: GrokTheme.glassShadow(scheme), radius: shadowRadius, x: 0, y: shadowY)
     }
@@ -179,5 +206,15 @@ struct GrokFloatingGlassModifier<S: Shape>: ViewModifier {
 extension View {
     func grokFloatingGlass<S: Shape>(in shape: S, shadowRadius: CGFloat = 11, shadowY: CGFloat = 4) -> some View {
         modifier(GrokFloatingGlassModifier(shape: shape, shadowRadius: shadowRadius, shadowY: shadowY))
+    }
+
+    func grokFloatingGlass(cornerRadius: CGFloat, shadowRadius: CGFloat = 11, shadowY: CGFloat = 4) -> some View {
+        modifier(
+            GrokFloatingGlassModifier(
+                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                shadowRadius: shadowRadius,
+                shadowY: shadowY
+            )
+        )
     }
 }

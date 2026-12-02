@@ -56,6 +56,7 @@ import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.ui.components.AuthenticatedImage
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.launch
 
 /**
@@ -142,9 +143,8 @@ fun ConnectedAppsSheet(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(CircleShape)
-                            .background(c.cardSurface)
-                            .clickable(onClick = onDismiss),
+                            .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
+                            .grokFloatingGlass(CircleShape, elevation = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.primaryInk, modifier = Modifier.size(18.dp))
@@ -158,9 +158,10 @@ fun ConnectedAppsSheet(
                         fontWeight = FontWeight.Medium,
                         color = c.primaryInk,
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(c.cardSurface)
-                            .clickable { scope.launch { store.loadConnectors(fresh = true) } }
+                            .grokLiquidInteractive(freeDrag = true, pressScale = 1.08f, maxStretch = 0.28f, maxShiftDp = 10f) {
+                                scope.launch { store.loadConnectors(fresh = true) }
+                            }
+                            .grokFloatingGlass(CircleShape, elevation = 5.dp)
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                     )
                 }
@@ -180,9 +181,11 @@ fun ConnectedAppsSheet(
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (sel) (if (c.isDark) Color(0xFF111318) else Color.White) else c.primaryInk,
                             modifier = Modifier
+                                .grokLiquidInteractive(freeDrag = false, pressScale = 1.07f, maxStretch = 0.24f) {
+                                    selectedCategory = id
+                                }
                                 .clip(CircleShape)
                                 .background(if (sel) (if (c.isDark) Color.White else Color(0xFF111318)) else c.cardSurface)
-                                .clickable { selectedCategory = id }
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }
@@ -357,8 +360,11 @@ fun ConnectedAppsSheet(
                         contentDescription = "清空",
                         tint = c.tertiaryInk,
                         modifier = Modifier
-                            .size(17.dp)
-                            .clickable { searchQuery = "" },
+                            .size(21.dp)
+                            .grokLiquidInteractive(freeDrag = true, pressScale = 1.12f, maxStretch = 0.26f) {
+                                searchQuery = ""
+                            }
+                            .padding(2.dp),
                     )
                 }
             }
@@ -420,9 +426,9 @@ private fun ConnectorAppRow(
 
         Box(
             modifier = Modifier
+                .grokLiquidInteractive(enabled = !busy, freeDrag = false, pressScale = 1.08f, maxStretch = 0.26f, onClick = onAction)
                 .clip(CircleShape)
                 .background(if (connected) c.cardSurface else c.raisedSurface)
-                .clickable(enabled = !busy, onClick = onAction)
                 .padding(horizontal = 14.dp, vertical = 7.dp),
             contentAlignment = Alignment.Center,
         ) {

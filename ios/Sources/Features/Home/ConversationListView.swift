@@ -132,7 +132,7 @@ struct ConversationListView: View {
                                     } label: {
                                         feedRow(item)
                                     }
-                                    .buttonStyle(PlainPressButtonStyle())
+                                    .buttonStyle(.grokLiquid(pressScale: 1.02, maxStretch: 0.10, maxShift: 4, cornerRadius: 16, haptics: false))
                                     .id(item.id)
                                     .contextMenu {
                                         feedContextMenu(for: item)
@@ -173,7 +173,7 @@ struct ConversationListView: View {
                     // 底部悬浮未读胶囊 + 左下角关联应用键 + 右侧胶囊搜索栏
                     VStack(spacing: 12) {
                         if !unreadFeedItems.isEmpty && trimmedSearch.isEmpty {
-                            Button {
+                            GrokLiquidButton(pressScale: 1.08, maxStretch: 0.28, maxShift: 11) {
                                 Haptics.light()
                                 if let firstUnread = unreadFeedItems.first {
                                     withAnimation(.spring(duration: 0.35)) {
@@ -194,7 +194,6 @@ struct ConversationListView: View {
                                 .clipShape(Capsule())
                                 .shadow(color: GrokTheme.accent.opacity(0.32), radius: 10, y: 4)
                             }
-                            .buttonStyle(.plain)
                             .transition(.scale.combined(with: .opacity))
                         }
 
@@ -285,7 +284,7 @@ struct ConversationListView: View {
 
     private var topFloatingBar: some View {
         HStack {
-            Button {
+            GrokLiquidButton(pressScale: 1.09, maxStretch: 0.32, maxShift: 12) {
                 Haptics.light()
                 showingSettings = true
             } label: {
@@ -307,7 +306,6 @@ struct ConversationListView: View {
                     }
                 }
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("服务器与外观设置")
 
             Spacer()
@@ -323,6 +321,7 @@ struct ConversationListView: View {
                     .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
             }
             .buttonStyle(.plain)
+            .grokLiquidTouch(pressScale: 1.09, maxStretch: 0.32, maxShift: 12, cornerRadius: 999)
             .contextMenu {
                 Button {
                     showingCreateBot = true
@@ -389,7 +388,7 @@ struct ConversationListView: View {
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PlainPressButtonStyle())
+        .buttonStyle(.grokLiquid(pressScale: 1.045, maxStretch: 0.16, maxShift: 6, cornerRadius: 24, haptics: false))
         .contextMenu {
             if bot.unread {
                 Button {
@@ -536,8 +535,8 @@ struct ConversationListView: View {
 
     private var bottomFloatingDock: some View {
         HStack(spacing: 12) {
-            // 左下角：关联应用按钮（三方格 + 右下角加号，液态毛玻璃质感）
-            Button {
+            // 左下角：关联应用按钮（三方格 + 右下角加号，液态毛玻璃随指拉成椭圆）
+            GrokLiquidButton(pressScale: 1.09, maxStretch: 0.32, maxShift: 12) {
                 Haptics.light()
                 showingConnectedApps = true
             } label: {
@@ -547,7 +546,6 @@ struct ConversationListView: View {
                     .frame(width: 50, height: 50)
                     .grokFloatingGlass(in: Circle(), shadowRadius: 12, shadowY: 4)
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("连接应用")
 
             // 右侧：圆角胶囊液态毛玻璃搜索栏
@@ -569,7 +567,7 @@ struct ConversationListView: View {
                             .font(.system(size: 16))
                             .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
                 }
             }
             .padding(.horizontal, 16)
@@ -600,6 +598,7 @@ struct ConversationListView: View {
             Button("关闭") { store.bannerError = nil }
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(GrokTheme.accent)
+                .buttonStyle(.grokLiquid(cornerRadius: 8))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -695,15 +694,6 @@ private struct AppsGridPlusIcon: View {
             }
             .frame(width: s, height: s)
         }
-    }
-}
-
-/// 原生列表按压轻反馈样式。
-private struct PlainPressButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.65 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

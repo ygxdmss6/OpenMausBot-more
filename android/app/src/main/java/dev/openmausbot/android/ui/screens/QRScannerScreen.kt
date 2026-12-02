@@ -12,7 +12,6 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +51,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -166,8 +165,17 @@ fun QRScannerOverlay(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text("需要相机权限以扫描配对二维码", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Button(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
-                    Text("授予相机权限")
+                Box(
+                    modifier = Modifier
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.07f, maxStretch = 0.25f) {
+                            permLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("授予相机权限", color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -178,9 +186,9 @@ fun QRScannerOverlay(
                 .statusBarsPadding()
                 .padding(16.dp)
                 .size(44.dp)
+                .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(onClick = onDismiss),
+                .background(Color.Black.copy(alpha = 0.55f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

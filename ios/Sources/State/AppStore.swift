@@ -60,6 +60,19 @@ final class AppStore {
     private let appearanceKey = "omb.ios.appearance.v1"
     private let heroBotKey = "omb.ios.heroBotId.v1"
     private let localShapesKey = "omb.ios.localMascotShapes.v1"
+    private let hostScreenUrlKey = "omb.ios.hostScreenUrl.v1"
+    private let hostScreenTokenKeychainId = "omb.ios.hostScreenToken.v1"
+
+    struct LiveScreenFrame {
+        let image: UIImage
+        let surface: String?
+        let at: Date
+    }
+
+    var hostScreenUrl: String = ""
+    var hostScreenToken: String = ""
+    var liveScreenFramesByBot: [String: LiveScreenFrame] = [:]
+    private var liveScreensEnabled: Bool = false
 
     var profiles: [ServerProfile] = []
     var activeProfileId: String?
@@ -169,6 +182,29 @@ final class AppStore {
         preferredHeroBotId = UserDefaults.standard.string(forKey: heroBotKey)
         if let savedShapes = UserDefaults.standard.dictionary(forKey: localShapesKey) as? [String: String] {
             localMascotShapes = savedShapes
+        }
+        hostScreenUrl = UserDefaults.standard.string(forKey: hostScreenUrlKey) ?? ""
+        hostScreenToken = keychain.loadToken(for: hostScreenTokenKeychainId) ?? ""
+    }
+
+    func saveHostScreenConfig(url: String, token: String) {
+        let cleanUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        hostScreenUrl = cleanUrl
+        hostScreenToken = cleanToken
+        UserDefaults.standard.set(cleanUrl, forKey: hostScreenUrlKey)
+        if cleanToken.isEmpty {
+            keychain.deleteToken(for: hostScreenTokenKeychainId)
+        } else {
+            keychain.saveToken(cleanToken, for: hostScreenTokenKeychainId)
+        }
+    }
+
+    func setLiveScreensEnabled(_ enabled: Bool) {
+        guard liveScreensEnabled != enabled else { return }
+        liveScreensEnabled = enabled
+        if apiClient != nil && sseTask != nil {
+            startEventStreamLoop()
         }
     }
 
@@ -627,7 +663,7 @@ final class AppStore {
             while !Task.isCancelled {
                 guard let self, let client = self.apiClient else { return }
                 do {
-                    let stream = await client.openEventStream(since: self.sseCursor)
+                    let stream = await client.openEventStream(since: self.sseCursor, includeScreens: self.liveScreensEnabled)
                     for try await envelope in stream {
                         if Task.isCancelled { break }
                         backoffNs = 1_000_000_000
@@ -736,6 +772,11 @@ final class AppStore {
                     pendingThinkingThreads.remove(event.threadId)
                 }
                 liveRevision += 1
+            }
+
+        case .screen(let botId, _, let surface, let png, _):
+            if !botId.isEmpty, !png.isEmpty, let img = decodeBase64Image(png) {
+                liveScreenFramesByBot[botId] = LiveScreenFrame(image: img, surface: surface, at: Date())
             }
 
         case .unknown:
@@ -1421,7 +1462,46 @@ final class AppStore {
         return try await client.fetchLocalVmInventory()
     }
 
-    private func decodeBase64Image(_ raw: String) -> UIImage? {
+    func joinBotLocalVmURL(botId: String, threadId: String, controlLeaseId: String) async throws -> URL? {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let res = try await client.joinBotLocalVm(botId: botId, threadId: threadId, controlLeaseId: controlLeaseId)
+        guard let raw = res.joinUrl, !raw.isEmpty else { return nil }
+        return await client.resolveAbsoluteURL(raw)
+    }
+
+    func captureHostScreen(maxWidth: Int = 1280, quality: Int = 68) async throws -> UIImage? {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let res = try await client.fetchHostScreen(
+            customBaseURL: hostScreenUrl.isEmpty ? nil : hostScreenUrl,
+            customToken: hostScreenToken.isEmpty ? nil : hostScreenToken,
+            maxWidth: maxWidth,
+            quality: quality
+        )
+        guard let raw = res.png, !raw.isEmpty else { return nil }
+        return decodeBase64Image(raw)
+    }
+
+    func openBrowserLiveStream(botId: String, threadId: String?, width: Int = 1080, height: Int = 720) async -> AsyncThrowingStream<BrowserLiveEvent, Error>? {
+        guard let client = apiClient else { return nil }
+        return await client.openBrowserLiveStream(botId: botId, threadId: threadId, width: width, height: height)
+    }
+
+    func sendBrowserAction(botId: String, threadId: String?, body: [String: Any]) async throws {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        try await client.postBrowserAction(botId: botId, threadId: threadId, body: body)
+    }
+
+    func screenMessageImagePath(threadId: String, messageId: String) -> String {
+        let safeTid = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
+        let safeMid = messageId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? messageId
+        return "/api/threads/\(safeTid)/messages/\(safeMid)/image"
+    }
+
+    func latestScreenMessage(for threadId: String) -> WireMessage? {
+        messagesByThread[threadId]?.last(where: { $0.kind == "screen" && ($0.hasImage == true || !($0.png?.isEmpty ?? true)) })
+    }
+
+    func decodeBase64Image(_ raw: String) -> UIImage? {
         let pure: String
         if let comma = raw.firstIndex(of: ","), raw.hasPrefix("data:") {
             pure = String(raw[raw.index(after: comma)...])

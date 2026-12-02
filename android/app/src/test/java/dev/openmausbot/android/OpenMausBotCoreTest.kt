@@ -155,4 +155,48 @@ class OpenMausBotCoreTest {
         assertEquals("/api/attachments/abc.jpg", UploadedAttachment.httpPath("/var/data/attachments/abc.jpg"))
         assertEquals("/api/attachments/abc.png", UploadedAttachment.httpPath("""C:\data\attachments\abc.png"""))
     }
+
+    @Test
+    fun liveScreenAndBrowserEventsDecodeProperly() {
+        val screenFrame = ServerFrame.decode(
+            """{"kind":"screen","botId":"b-mac","threadId":"t-mac","surface":"local","png":"iVBORw0KGgo=","mime":"image/jpeg"}"""
+        )
+        assertTrue(screenFrame is ServerFrame.Screen)
+        val sf = screenFrame as ServerFrame.Screen
+        assertEquals("b-mac", sf.botId)
+        assertEquals("local", sf.surface)
+        assertEquals("iVBORw0KGgo=", sf.png)
+
+        val ready = BrowserLiveEvent.decode("ready", """{"viewerId":"v-42"}""")
+        assertTrue(ready is BrowserLiveEvent.Ready)
+        assertEquals("v-42", (ready as BrowserLiveEvent.Ready).viewerId)
+
+        val frame = BrowserLiveEvent.decode(
+            "frame",
+            """{"seq":7,"data":"/9j/4AAQ","format":"jpeg","metadata":{"deviceWidth":1440,"deviceHeight":900}}"""
+        )
+        assertTrue(frame is BrowserLiveEvent.Frame)
+        val bf = frame as BrowserLiveEvent.Frame
+        assertEquals(7, bf.seq)
+        assertEquals(1440, bf.deviceWidth)
+        assertEquals(900, bf.deviceHeight)
+
+        val control = BrowserLiveEvent.decode("control", """{"held":true,"owned":true,"controlling":true}""")
+        assertEquals(BrowserLiveEvent.Control(held = true, owned = true, controlling = true), control)
+
+        val tabs = BrowserLiveEvent.decode(
+            "tabs",
+            """{"tabs":[{"tabId":"tab-1","title":"Colab","url":"https://colab.research.google.com","active":true}]}"""
+        )
+        assertTrue(tabs is BrowserLiveEvent.Tabs)
+        assertEquals(1, (tabs as BrowserLiveEvent.Tabs).tabs.size)
+        assertEquals("tab-1", tabs.tabs[0].tabId)
+
+        val hostScreen = WireJson.decodeFromString<HostScreenResponse>(
+            """{"png":"/9j/test","mime":"image/jpeg","at":1796178000000,"host":"My-Mac"}"""
+        )
+        assertEquals("/9j/test", hostScreen.png)
+        assertEquals("image/jpeg", hostScreen.mime)
+        assertEquals("My-Mac", hostScreen.host)
+    }
 }

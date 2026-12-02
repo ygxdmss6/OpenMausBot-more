@@ -59,6 +59,18 @@ class LocalVault(context: Context) {
         prefs.edit().putString(KEY_LOCAL_SHAPES, WireJson.encodeToString(shapes)).apply()
     }
 
+    fun loadHostScreenUrl(): String = prefs.getString(KEY_HOST_SCREEN_URL, "") ?: ""
+
+    fun saveHostScreenUrl(url: String) {
+        prefs.edit().putString(KEY_HOST_SCREEN_URL, url.trim()).apply()
+    }
+
+    fun loadHostScreenToken(): String = prefs.getString(KEY_HOST_SCREEN_TOKEN, "") ?: ""
+
+    fun saveHostScreenToken(token: String) {
+        prefs.edit().putString(KEY_HOST_SCREEN_TOKEN, token.trim()).apply()
+    }
+
     companion object {
         private const val KEY_PROFILES = "profiles_v1"
         private const val KEY_ACTIVE_PROFILE = "active_profile_v1"
@@ -66,5 +78,7 @@ class LocalVault(context: Context) {
         private const val KEY_APPEARANCE = "appearance_v1"
         private const val KEY_HERO_BOT = "hero_bot_v1"
         private const val KEY_LOCAL_SHAPES = "local_shapes_v1"
+        private const val KEY_HOST_SCREEN_URL = "host_screen_url_v1"
+        private const val KEY_HOST_SCREEN_TOKEN = "host_screen_token_v1"
     }
 }

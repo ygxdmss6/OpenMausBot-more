@@ -143,6 +143,7 @@ struct ConnectedAppsSheet: View {
                                 Button("关闭") { self.actionError = nil }
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(GrokTheme.accent)
+                                    .buttonStyle(.grokLiquid(cornerRadius: 8))
                             }
                             .padding(12)
                             .background(GrokTheme.cardSurface(scheme))
@@ -298,7 +299,7 @@ struct ConnectedAppsSheet: View {
                 .foregroundStyle(GrokTheme.primaryInk(scheme))
 
             HStack {
-                Button {
+                GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 11) {
                     Haptics.light()
                     dismiss()
                 } label: {
@@ -306,14 +307,12 @@ struct ConnectedAppsSheet: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(GrokTheme.primaryInk(scheme))
                         .frame(width: 38, height: 38)
-                        .background(GrokTheme.raisedSurface(scheme))
-                        .clipShape(Circle())
+                        .grokFloatingGlass(in: Circle(), shadowRadius: 8, shadowY: 2)
                 }
-                .buttonStyle(.plain)
 
                 Spacer()
 
-                Button {
+                GrokLiquidButton(pressScale: 1.08, maxStretch: 0.28, maxShift: 10) {
                     Haptics.light()
                     withAnimation(.easeInOut(duration: 0.18)) {
                         selectedCategory = (selectedCategory == .connected) ? .all : .connected
@@ -336,7 +335,6 @@ struct ConnectedAppsSheet: View {
                         )
                         .shadow(color: Color.black.opacity(scheme == .dark ? 0.25 : 0.06), radius: 8, y: 2)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -364,7 +362,7 @@ struct ConnectedAppsSheet: View {
                             .background(active ? GrokTheme.primaryInk(scheme) : GrokTheme.raisedSurface(scheme))
                             .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.grokLiquid(pressScale: 1.07, maxStretch: 0.24, maxShift: 8, cornerRadius: 999))
                 }
             }
             .padding(.horizontal, 18)
@@ -437,7 +435,7 @@ struct ConnectedAppsSheet: View {
                 .background(connected ? GrokTheme.cardSurface(scheme).opacity(0.85) : GrokTheme.raisedSurface(scheme))
                 .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.grokLiquid(pressScale: 1.08, maxStretch: 0.26, maxShift: 8, cornerRadius: 999))
             .disabled(busy)
         }
     }
@@ -493,18 +491,12 @@ struct ConnectedAppsSheet: View {
                         .font(.system(size: 16))
                         .foregroundStyle(GrokTheme.tertiaryInk(scheme))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
             }
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
-        .background(scheme == .dark ? Color(hex: 0x1B1D24).opacity(0.95) : Color.white.opacity(0.96))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(GrokTheme.hairline(scheme), lineWidth: 0.75)
-        )
-        .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 12, y: 4)
+        .grokFloatingGlass(in: Capsule(), shadowRadius: 12, shadowY: 4)
     }
 
     // MARK: - 动作与分类辅助

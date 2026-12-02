@@ -548,6 +548,7 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
     public let reaction: String?
     public let steered: Bool?
     public let queued: Bool?
+    public let hasImage: Bool?
     public let png: String?
     public let mime: String?
     public let comm: MessageComm?
@@ -576,6 +577,7 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
         reaction: String? = nil,
         steered: Bool? = nil,
         queued: Bool? = nil,
+        hasImage: Bool? = nil,
         png: String? = nil,
         mime: String? = nil,
         comm: MessageComm? = nil,
@@ -599,6 +601,7 @@ public struct WireMessage: Codable, Sendable, Equatable, Identifiable {
         self.reaction = reaction
         self.steered = steered
         self.queued = queued
+        self.hasImage = hasImage
         self.png = png
         self.mime = mime
         self.comm = comm
@@ -958,12 +961,13 @@ public enum ServerFrame: Sendable, Equatable {
     case botsOrder([String])
     case groupsOrder([String])
     case runtime(RuntimeEvent)
+    case screen(botId: String, threadId: String, surface: String?, png: String, mime: String?)
     case unknown(kind: String)
 }
 
 extension ServerFrame: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case kind, cursor, resumed, threadId, message, bot, botId, group, groupId, sections, botIds, groupIds, event
+        case kind, cursor, resumed, threadId, message, bot, botId, group, groupId, sections, botIds, groupIds, event, surface, png, mime
     }
 
     public init(from decoder: Decoder) throws {
@@ -1006,6 +1010,13 @@ extension ServerFrame: Decodable {
         case "runtime":
             let event = try container.decode(RuntimeEvent.self, forKey: .event)
             self = .runtime(event)
+        case "screen":
+            let botId = try container.decodeIfPresent(String.self, forKey: .botId) ?? ""
+            let threadId = try container.decodeIfPresent(String.self, forKey: .threadId) ?? ""
+            let surface = try container.decodeIfPresent(String.self, forKey: .surface)
+            let png = try container.decodeIfPresent(String.self, forKey: .png) ?? ""
+            let mime = try container.decodeIfPresent(String.self, forKey: .mime)
+            self = .screen(botId: botId, threadId: threadId, surface: surface, png: png, mime: mime)
         default:
             self = .unknown(kind: kind)
         }
@@ -1174,4 +1185,79 @@ public struct LocalVmInventoryPayload: Codable, Sendable {
     public let maxInstances: Int?
     public let problem: String?
     public let instances: [LocalVmInventoryInstance]
+}
+
+// MARK: - 本机桌面画面与内置浏览器实时流模型
+
+public struct HostScreenResponse: Codable, Sendable, Equatable {
+    public let png: String?
+    public let mime: String?
+    public let at: Double?
+    public let host: String?
+}
+
+public struct BrowserLiveTab: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { tabId }
+    public let tabId: String
+    public let title: String?
+    public let url: String?
+    public let active: Bool?
+}
+
+public enum BrowserLiveEvent: Sendable, Equatable {
+    case ready(viewerId: String)
+    case frame(seq: Int, data: String, format: String, deviceWidth: Int, deviceHeight: Int)
+    case control(held: Bool, owned: Bool, controlling: Bool)
+    case url(String)
+    case tabs([BrowserLiveTab])
+    case waiting(reason: String)
+    case error(message: String, retryable: Bool, asleep: Bool)
+    case heartbeat
+
+    public static func decode(eventName: String?, jsonData: Data) -> BrowserLiveEvent? {
+        guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
+            return nil
+        }
+        let kind = eventName ?? (obj["type"] as? String) ?? ""
+        switch kind {
+        case "ready":
+            if let vid = obj["viewerId"] as? String, !vid.isEmpty {
+                return .ready(viewerId: vid)
+            }
+            return nil
+        case "frame":
+            guard let seq = obj["seq"] as? Int,
+                  let data = obj["data"] as? String, !data.isEmpty else { return nil }
+            let format = (obj["format"] as? String) ?? "jpeg"
+            let meta = obj["metadata"] as? [String: Any]
+            let w = (meta?["deviceWidth"] as? Int) ?? Int((meta?["deviceWidth"] as? Double) ?? 1280)
+            let h = (meta?["deviceHeight"] as? Int) ?? Int((meta?["deviceHeight"] as? Double) ?? 800)
+            return .frame(seq: seq, data: data, format: format, deviceWidth: max(1, w), deviceHeight: max(1, h))
+        case "control":
+            let held = (obj["held"] as? Bool) ?? false
+            let owned = (obj["owned"] as? Bool) ?? false
+            let controlling = (obj["controlling"] as? Bool) ?? false
+            return .control(held: held, owned: owned, controlling: controlling)
+        case "url":
+            return .url((obj["url"] as? String) ?? "")
+        case "tabs":
+            if let rawTabs = obj["tabs"],
+               let rawData = try? JSONSerialization.data(withJSONObject: rawTabs),
+               let parsed = try? JSONDecoder().decode([BrowserLiveTab].self, from: rawData) {
+                return .tabs(parsed)
+            }
+            return .tabs([])
+        case "waiting":
+            return .waiting(reason: (obj["reason"] as? String) ?? "busy")
+        case "error":
+            let msg = (obj["message"] as? String) ?? "浏览器实时画面中断"
+            let retryable = (obj["retryable"] as? Bool) ?? true
+            let asleep = (obj["asleep"] as? Bool) ?? false
+            return .error(message: msg, retryable: retryable, asleep: asleep)
+        case "heartbeat":
+            return .heartbeat
+        default:
+            return nil
+        }
+    }
 }

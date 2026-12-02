@@ -156,6 +156,43 @@ struct OpenMausBotCoreSelfTest {
             }
         }
 
+        // 12. 实时桌面 screen 帧、内置浏览器 SSE 事件与本机投屏响应解码
+        let screenFrameJSON = #"{"kind":"screen","botId":"b-mac","threadId":"t-mac","surface":"local","png":"iVBORw0KGgo=","mime":"image/jpeg"}"#
+        let screenFrame = try dec.decode(ServerFrame.self, from: Data(screenFrameJSON.utf8))
+        assertEqual(
+            screenFrame,
+            .screen(botId: "b-mac", threadId: "t-mac", surface: "local", png: "iVBORw0KGgo=", mime: "image/jpeg"),
+            "SSE screen frame decode"
+        )
+
+        let liveReady = BrowserLiveEvent.decode(eventName: "ready", jsonData: Data(#"{"viewerId":"v-42"}"#.utf8))
+        assertEqual(liveReady, .ready(viewerId: "v-42"), "browser live ready event")
+        let liveFrame = BrowserLiveEvent.decode(
+            eventName: "frame",
+            jsonData: Data(#"{"seq":7,"data":"/9j/4AAQ","format":"jpeg","metadata":{"deviceWidth":1440,"deviceHeight":900}}"#.utf8)
+        )
+        assertEqual(liveFrame, .frame(seq: 7, data: "/9j/4AAQ", format: "jpeg", deviceWidth: 1440, deviceHeight: 900), "browser live frame event")
+        let liveControl = BrowserLiveEvent.decode(
+            eventName: "control",
+            jsonData: Data(#"{"held":true,"owned":true,"controlling":true}"#.utf8)
+        )
+        assertEqual(liveControl, .control(held: true, owned: true, controlling: true), "browser live control event")
+        let liveTabs = BrowserLiveEvent.decode(
+            eventName: "tabs",
+            jsonData: Data(#"{"tabs":[{"tabId":"tab-1","title":"Colab","url":"https://colab.research.google.com","active":true}]}"#.utf8)
+        )
+        if case .tabs(let tabs) = liveTabs {
+            assertEqual(tabs.count, 1, "browser live tabs count")
+            assertEqual(tabs.first?.tabId, "tab-1", "browser live tab id")
+        } else {
+            failed += 1; fputs("FAIL [browser live tabs decode]\n", stderr)
+        }
+        let hostScreenJSON = #"{"png":"/9j/test","mime":"image/jpeg","at":1796178000000,"host":"My-Mac"}"#
+        let hostScreen = try dec.decode(HostScreenResponse.self, from: Data(hostScreenJSON.utf8))
+        assertEqual(hostScreen.png, "/9j/test", "host screen png decode")
+        assertEqual(hostScreen.mime, "image/jpeg", "host screen mime decode")
+        assertEqual(hostScreen.host, "My-Mac", "host screen host decode")
+
         if failed > 0 {
             fputs("OpenMausBotCoreSelfTest: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

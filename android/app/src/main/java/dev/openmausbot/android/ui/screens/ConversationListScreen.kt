@@ -83,6 +83,7 @@ import dev.openmausbot.android.ui.components.BotMascotAvatar
 import dev.openmausbot.android.ui.components.RoomAvatar
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -238,7 +239,9 @@ fun ConversationListScreen(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = c.accent,
-                                modifier = Modifier.clickable { store.bannerError = null },
+                                modifier = Modifier
+                                    .grokLiquidInteractive(freeDrag = false) { store.bannerError = null }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }
                     }
@@ -337,15 +340,14 @@ fun ConversationListScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 左上：服务器状态与外观设置圆钮
+                // 左上：服务器状态与外观设置圆钮（液态玻璃随指拉成椭圆）
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .grokFloatingGlass(CircleShape)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.32f, maxShiftDp = 12f) {
                             onOpenSettings()
-                        },
+                        }
+                        .grokFloatingGlass(CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -373,22 +375,20 @@ fun ConversationListScreen(
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                // 右上：创建新 Bot 圆钮（长按可快捷新建群聊）
+                // 右上：创建新 Bot 圆钮（支持 360° 液态拉扯，静止长按弹出建群菜单）
                 Box {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .grokFloatingGlass(CircleShape)
-                            .combinedClickable(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenCreateBot()
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showPlusMenu = true
-                                },
-                            ),
+                            .grokLiquidInteractive(
+                                freeDrag = true,
+                                pressScale = 1.09f,
+                                maxStretch = 0.32f,
+                                maxShiftDp = 12f,
+                                onLongClick = { showPlusMenu = true },
+                                onClick = { onOpenCreateBot() },
+                            )
+                            .grokFloatingGlass(CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -448,12 +448,8 @@ fun ConversationListScreen(
             ) {
                 Row(
                     modifier = Modifier
-                        .shadow(10.dp, CircleShape, ambientColor = c.accent.copy(alpha = 0.35f), spotColor = c.accent.copy(alpha = 0.35f))
-                        .clip(CircleShape)
-                        .background(c.accent)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val firstUnread = unreadItems.firstOrNull() ?: return@clickable
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.08f, maxStretch = 0.28f, maxShiftDp = 11f) {
+                            val firstUnread = unreadItems.firstOrNull() ?: return@grokLiquidInteractive
                             val idx = feedItems.indexOfFirst { it.id == firstUnread.id }
                             if (idx >= 0) {
                                 scope.launch {
@@ -462,6 +458,9 @@ fun ConversationListScreen(
                                 }
                             }
                         }
+                        .shadow(10.dp, CircleShape, ambientColor = c.accent.copy(alpha = 0.35f), spotColor = c.accent.copy(alpha = 0.35f))
+                        .clip(CircleShape)
+                        .background(c.accent)
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -486,15 +485,14 @@ fun ConversationListScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // 左下角：关联应用按钮（三方格 + 右下角加号，1:1 复刻设计）
+                // 左下角：关联应用按钮（三方格 + 右下角加号，液态随指拉成椭圆）
                 Box(
                     modifier = Modifier
                         .size(50.dp)
-                        .grokFloatingGlass(CircleShape, elevation = 10.dp)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.32f, maxShiftDp = 12f) {
                             onOpenConnectedApps()
-                        },
+                        }
+                        .grokFloatingGlass(CircleShape, elevation = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     AppsGridPlusIcon(
@@ -542,8 +540,11 @@ fun ConversationListScreen(
                             contentDescription = "清空搜索",
                             tint = c.tertiaryInk,
                             modifier = Modifier
-                                .size(18.dp)
-                                .clickable { searchText = "" },
+                                .size(22.dp)
+                                .grokLiquidInteractive(freeDrag = true, pressScale = 1.12f, maxStretch = 0.26f) {
+                                    searchText = ""
+                                }
+                                .padding(2.dp),
                         )
                     }
                 }
@@ -569,12 +570,13 @@ private fun HeroBotSection(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(
+            .grokLiquidInteractive(
+                freeDrag = false,
+                pressScale = 1.045f,
+                maxStretch = 0.16f,
+                maxShiftDp = 6f,
+                onLongClick = { showMenu = true },
                 onClick = onClick,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    showMenu = true
-                },
             )
             .padding(top = 6.dp, bottom = 22.dp),
         contentAlignment = Alignment.Center,
@@ -681,12 +683,13 @@ private fun FeedRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
+                .grokLiquidInteractive(
+                    freeDrag = false,
+                    pressScale = 1.02f,
+                    maxStretch = 0.10f,
+                    maxShiftDp = 4f,
+                    onLongClick = { showMenu = true },
                     onClick = onClick,
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showMenu = true
-                    },
                 )
                 .padding(horizontal = 20.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,

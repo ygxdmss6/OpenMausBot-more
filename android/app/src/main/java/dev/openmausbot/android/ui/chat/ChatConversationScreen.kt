@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -85,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -116,8 +118,10 @@ import dev.openmausbot.android.ui.components.BotMascotAvatar
 import dev.openmausbot.android.ui.components.MarkdownContent
 import dev.openmausbot.android.ui.components.RoomAvatar
 import dev.openmausbot.android.ui.sheets.ComputerSheetTab
+import dev.openmausbot.android.ui.sheets.FullscreenBitmapDialog
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -205,6 +209,7 @@ fun ChatConversationScreen(
                 "thinking" -> true
                 "options" -> msg.card != null
                 "activity" -> msg.tool != null
+                "screen" -> msg.hasImage == true || !msg.png.isNullOrEmpty()
                 else -> false
             }
         }
@@ -237,6 +242,7 @@ fun ChatConversationScreen(
     var pendingAttachments by remember { mutableStateOf<List<ParsedInlineAttachment>>(emptyList()) }
     var uploadingImage by remember { mutableStateOf(false) }
     var previewImagePath by remember { mutableStateOf<String?>(null) }
+    var previewInlineBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var rawMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val dictation = remember(context) { SpeechDictationController(context) }
@@ -510,14 +516,20 @@ fun ChatConversationScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭报错",
-                            tint = c.danger.copy(alpha = 0.7f),
+                        Box(
                             modifier = Modifier
-                                .size(16.dp)
-                                .clickable { store.bannerError = null },
-                        )
+                                .grokLiquidInteractive(freeDrag = false) { store.bannerError = null }
+                                .clip(CircleShape)
+                                .padding(3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭报错",
+                                tint = c.danger.copy(alpha = 0.7f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -539,8 +551,8 @@ fun ChatConversationScreen(
                                 fontWeight = FontWeight.Medium,
                                 color = c.tertiaryInk,
                                 modifier = Modifier
+                                    .grokLiquidInteractive(freeDrag = false) { scope.launch { store.loadOlderMessages(threadId) } }
                                     .clip(CircleShape)
-                                    .clickable { scope.launch { store.loadOlderMessages(threadId) } }
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                             )
                         }
@@ -611,6 +623,7 @@ fun ChatConversationScreen(
                                 maxBubbleWidth = maxBubbleWidth,
                                 onReply = { replyToMessage = it },
                                 onPreviewImage = { previewImagePath = it },
+                                onPreviewBitmap = { previewInlineBitmap = it },
                                 onToggleRaw = { id ->
                                     rawMessageIds = if (rawMessageIds.contains(id)) rawMessageIds - id else rawMessageIds + id
                                 },
@@ -721,11 +734,10 @@ fun ChatConversationScreen(
                     Row(
                         modifier = Modifier
                             .height(36.dp)
-                            .grokFloatingGlass(CircleShape, elevation = 8.dp)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f) {
                                 jumpToBottom(animated = true)
                             }
+                            .grokFloatingGlass(CircleShape, elevation = 8.dp)
                             .padding(horizontal = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -747,11 +759,10 @@ fun ChatConversationScreen(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .grokFloatingGlass(CircleShape, elevation = 8.dp)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f) {
                                 jumpToBottom(animated = true)
-                            },
+                            }
+                            .grokFloatingGlass(CircleShape, elevation = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -816,10 +827,10 @@ fun ChatConversationScreen(
                     for (member in mentionSuggestions) {
                         Row(
                             modifier = Modifier
-                                .grokFloatingGlass(CircleShape, elevation = 4.dp)
-                                .clickable {
+                                .grokLiquidInteractive(freeDrag = false) {
                                     draftText = AttachmentMarkup.replaceActiveMention(draftText, member.name)
                                 }
+                                .grokFloatingGlass(CircleShape, elevation = 4.dp)
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -882,8 +893,11 @@ fun ChatConversationScreen(
                         contentDescription = "关闭",
                         tint = c.tertiaryInk,
                         modifier = Modifier
-                            .size(16.dp)
-                            .clickable { dictation.errorMessage = null },
+                            .size(20.dp)
+                            .grokLiquidInteractive(freeDrag = false, pressScale = 1.10f, maxStretch = 0.24f) {
+                                dictation.errorMessage = null
+                            }
+                            .padding(2.dp),
                     )
                 }
             }
@@ -917,8 +931,11 @@ fun ChatConversationScreen(
                         contentDescription = "取消回复",
                         tint = c.tertiaryInk,
                         modifier = Modifier
-                            .size(16.dp)
-                            .clickable { replyToMessage = null },
+                            .size(20.dp)
+                            .grokLiquidInteractive(freeDrag = false, pressScale = 1.10f, maxStretch = 0.24f) {
+                                replyToMessage = null
+                            }
+                            .padding(2.dp),
                     )
                 }
             }
@@ -957,8 +974,10 @@ fun ChatConversationScreen(
                                 contentDescription = "移除附件",
                                 tint = c.tertiaryInk,
                                 modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable { pendingAttachments = pendingAttachments.filterNot { it.id == att.id } },
+                                    .size(16.dp)
+                                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.10f, maxStretch = 0.24f) {
+                                        pendingAttachments = pendingAttachments.filterNot { it.id == att.id }
+                                    },
                             )
                         }
                     }
@@ -981,17 +1000,17 @@ fun ChatConversationScreen(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // 内嵌左侧：34×34 圆形浅灰 `+` 选图
+                // 内嵌左侧：34×34 圆形浅灰 `+` 选图（液态玻璃随指拉成椭圆）
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(CircleShape)
-                        .background(c.raisedSurface)
-                        .clickable(enabled = !uploadingImage) {
+                        .grokLiquidInteractive(enabled = !uploadingImage, freeDrag = true, pressScale = 1.10f, maxStretch = 0.32f, maxShiftDp = 11f) {
                             photoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
-                        },
+                        }
+                        .clip(CircleShape)
+                        .background(c.raisedSurface),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (uploadingImage) {
@@ -1036,18 +1055,17 @@ fun ChatConversationScreen(
                     )
                 }
 
-                // 内嵌右侧：34×34 智能三态圆钮（录音停止 / 发送 / 停止生成 / 语音麦克风）
+                // 内嵌右侧：34×34 智能三态液态圆钮（录音停止 / 发送 / 停止生成 / 语音麦克风）
                 when {
                     dictation.isRecording -> {
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(CircleShape)
-                                .background(c.danger)
-                                .clickable {
+                                .grokLiquidInteractive(freeDrag = true, pressScale = 1.10f, maxStretch = 0.32f, maxShiftDp = 11f) {
                                     dictation.stop()
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                },
+                                }
+                                .clip(CircleShape)
+                                .background(c.danger),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -1063,9 +1081,11 @@ fun ChatConversationScreen(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
+                                .grokLiquidInteractive(enabled = !uploadingImage, freeDrag = true, pressScale = 1.10f, maxStretch = 0.32f, maxShiftDp = 11f) {
+                                    sendCurrentDraft()
+                                }
                                 .clip(CircleShape)
-                                .background(if (c.isDark) Color.White else Color(0xFF111318))
-                                .clickable(enabled = !uploadingImage) { sendCurrentDraft() },
+                                .background(if (c.isDark) Color.White else Color(0xFF111318)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1081,12 +1101,11 @@ fun ChatConversationScreen(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(CircleShape)
-                                .background(c.danger.copy(alpha = 0.14f))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                .grokLiquidInteractive(freeDrag = true, pressScale = 1.10f, maxStretch = 0.32f, maxShiftDp = 11f) {
                                     scope.launch { store.stopWorking(target) }
-                                },
+                                }
+                                .clip(CircleShape)
+                                .background(c.danger.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -1102,9 +1121,7 @@ fun ChatConversationScreen(
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(CircleShape)
-                                .background(c.raisedSurface)
-                                .clickable {
+                                .grokLiquidInteractive(freeDrag = true, pressScale = 1.10f, maxStretch = 0.32f, maxShiftDp = 11f) {
                                     val granted = ContextCompat.checkSelfPermission(
                                         context,
                                         Manifest.permission.RECORD_AUDIO,
@@ -1114,7 +1131,9 @@ fun ChatConversationScreen(
                                     } else {
                                         audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
-                                },
+                                }
+                                .clip(CircleShape)
+                                .background(c.raisedSurface),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1136,6 +1155,13 @@ fun ChatConversationScreen(
                 store = store,
                 path = path,
                 onDismiss = { previewImagePath = null },
+            )
+        }
+        previewInlineBitmap?.let { bmp ->
+            FullscreenBitmapDialog(
+                bitmap = bmp,
+                title = "屏幕快照",
+                onDismiss = { previewInlineBitmap = null },
             )
         }
     }
@@ -1171,14 +1197,14 @@ private fun TopFloatingChatHeader(
             .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        // 左侧返回胶囊（带其他会话未读黑圆数字角标）
+        // 左侧返回胶囊（带其他会话未读黑圆数字角标 + 液态拉伸）
         Box(modifier = Modifier.align(Alignment.CenterStart)) {
             if (otherUnreadCount > 0) {
                 Row(
                     modifier = Modifier
                         .height(44.dp)
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.08f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onBack)
                         .grokFloatingGlass(CircleShape)
-                        .clickable(onClick = onBack)
                         .padding(start = 13.dp, end = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1210,8 +1236,8 @@ private fun TopFloatingChatHeader(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .grokFloatingGlass(CircleShape)
-                        .clickable(onClick = onBack),
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onBack)
+                        .grokFloatingGlass(CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1226,7 +1252,7 @@ private fun TopFloatingChatHeader(
             }
         }
 
-        // 中间悬浮标题胶囊（为右侧双毛玻璃圆钮留足空间）
+        // 中间悬浮标题胶囊（为右侧双毛玻璃圆钮留足空间 + 液态拉伸）
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -1235,8 +1261,8 @@ private fun TopFloatingChatHeader(
                     end = 104.dp,
                 )
                 .height(44.dp)
+                .grokLiquidInteractive(freeDrag = true, pressScale = 1.06f, maxStretch = 0.24f, maxShiftDp = 9f, onClick = onCenterTap)
                 .grokFloatingGlass(CircleShape)
-                .clickable(onClick = onCenterTap)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1307,7 +1333,7 @@ private fun TopFloatingChatHeader(
             }
         }
 
-        // 右上：Bot 屏幕与云电脑管理按钮 + `···` 按钮（对齐电脑版窗口入口）
+        // 右上：Bot 屏幕与云电脑管理按钮 + `···` 按钮（液态玻璃随指拉成椭圆）
         Row(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
@@ -1316,8 +1342,8 @@ private fun TopFloatingChatHeader(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .grokFloatingGlass(CircleShape)
-                    .clickable(onClick = onComputerTap),
+                    .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onComputerTap)
+                    .grokFloatingGlass(CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1330,8 +1356,8 @@ private fun TopFloatingChatHeader(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .grokFloatingGlass(CircleShape)
-                    .clickable(onClick = onTrailingTap),
+                    .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onTrailingTap)
+                    .grokFloatingGlass(CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1361,6 +1387,7 @@ private fun ChatMessageRow(
     maxBubbleWidth: Dp,
     onReply: (WireMessage) -> Unit,
     onPreviewImage: (String) -> Unit,
+    onPreviewBitmap: (Bitmap) -> Unit,
     onToggleRaw: (String) -> Unit,
 ) {
     val c = LocalGrokColors.current
@@ -1375,6 +1402,108 @@ private fun ChatMessageRow(
             card = message.card,
             modifier = Modifier.widthIn(max = maxBubbleWidth),
         )
+        return
+    }
+    if (message.kind == "screen" && (message.hasImage == true || !message.png.isNullOrEmpty())) {
+        val rawPng = message.png
+        var inlineBmp by remember(message.id, rawPng) { mutableStateOf<Bitmap?>(null) }
+        LaunchedEffect(message.id, rawPng) {
+            inlineBmp = if (!rawPng.isNullOrEmpty()) store.decodeBase64Bitmap(rawPng) else null
+        }
+        val remotePath = remember(threadId, message.id) {
+            store.screenMessageImagePath(threadId, message.id)
+        }
+        val leadingPad = if (group != null) 28.dp else 0.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = leadingPad),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = minOf(maxBubbleWidth, 290.dp))
+                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.035f, maxStretch = 0.16f, maxShiftDp = 5f) {
+                        val bmp = inlineBmp
+                        if (bmp != null) {
+                            onPreviewBitmap(bmp)
+                        } else {
+                            onPreviewImage(remotePath)
+                        }
+                    }
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.cardSurface)
+                    .border(0.75.dp, c.hairline, RoundedCornerShape(16.dp)),
+            ) {
+                val bmp = inlineBmp
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "屏幕快照",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 210.dp),
+                    )
+                } else if (rawPng.isNullOrEmpty()) {
+                    AuthenticatedImage(
+                        store = store,
+                        path = remotePath,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 210.dp),
+                        placeholder = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(150.dp)
+                                    .background(c.raisedSurface),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                            }
+                        },
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp)
+                            .background(c.raisedSurface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DesktopWindows,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = "屏幕快照",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
         return
     }
     val activityTool = message.tool
@@ -1485,8 +1614,10 @@ private fun ChatMessageRow(
                                     modifier = Modifier
                                         .widthIn(max = 240.dp)
                                         .heightIn(min = 120.dp, max = 220.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onPreviewImage(imgPath) },
+                                        .grokLiquidInteractive(freeDrag = false, pressScale = 1.035f, maxStretch = 0.14f, maxShiftDp = 5f) {
+                                            onPreviewImage(imgPath)
+                                        }
+                                        .clip(RoundedCornerShape(12.dp)),
                                     placeholder = {
                                         Box(
                                             modifier = Modifier
@@ -1507,9 +1638,11 @@ private fun ChatMessageRow(
                             val playing = store.speakingMessageId == message.id
                             Row(
                                 modifier = Modifier
+                                    .grokLiquidInteractive(freeDrag = false) {
+                                        scope.launch { store.playAttachmentAudio(note.path, message.id) }
+                                    }
                                     .clip(CircleShape)
                                     .background(c.accent.copy(alpha = 0.14f))
-                                    .clickable { scope.launch { store.playAttachmentAudio(note.path, message.id) } }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1658,9 +1791,11 @@ private fun ChatMessageRow(
                     val count = grouped[emoji]?.size ?: 1
                     Row(
                         modifier = Modifier
+                            .grokLiquidInteractive(freeDrag = false, pressScale = 1.09f, maxStretch = 0.24f) {
+                                scope.launch { store.toggleReaction(threadId, message.id, emoji) }
+                            }
                             .clip(CircleShape)
                             .background(c.raisedSurface)
-                            .clickable { scope.launch { store.toggleReaction(threadId, message.id, emoji) } }
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1746,9 +1881,9 @@ private fun PendingQueuedStrip(
                     if (isHead && !item.steering) {
                         Box(
                             modifier = Modifier
+                                .grokLiquidInteractive(freeDrag = false) { onSteer(item.queueId) }
                                 .clip(CircleShape)
                                 .background(c.accent)
-                                .clickable { onSteer(item.queueId) }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                         ) {
                             Text(
@@ -1761,9 +1896,9 @@ private fun PendingQueuedStrip(
                         if (isWorking) {
                             Box(
                                 modifier = Modifier
+                                    .grokLiquidInteractive(freeDrag = false, onClick = onInterruptAndSend)
                                     .clip(CircleShape)
                                     .background(c.raisedSurface)
-                                    .clickable(onClick = onInterruptAndSend)
                                     .padding(horizontal = 9.dp, vertical = 5.dp),
                             ) {
                                 Text(
@@ -1781,8 +1916,11 @@ private fun PendingQueuedStrip(
                         contentDescription = "撤回并编辑",
                         tint = c.tertiaryInk,
                         modifier = Modifier
-                            .size(18.dp)
-                            .clickable { onCancel(item.queueId) },
+                            .size(20.dp)
+                            .grokLiquidInteractive(freeDrag = false, pressScale = 1.10f, maxStretch = 0.24f) {
+                                onCancel(item.queueId)
+                            }
+                            .padding(1.dp),
                     )
                 }
 
@@ -1872,8 +2010,9 @@ private fun FailedSendBubbleRow(
                 contentDescription = "发送失败，点击重发",
                 tint = c.danger,
                 modifier = Modifier
-                    .size(22.dp)
-                    .clickable(onClick = onRetry),
+                    .size(24.dp)
+                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.10f, maxStretch = 0.26f, onClick = onRetry)
+                    .padding(1.dp),
             )
             Box(
                 modifier = Modifier
@@ -1907,9 +2046,9 @@ private fun FailedSendBubbleRow(
             )
             Row(
                 modifier = Modifier
+                    .grokLiquidInteractive(freeDrag = false, onClick = onRetry)
                     .clip(CircleShape)
                     .background(c.accent.copy(alpha = 0.14f))
-                    .clickable(onClick = onRetry)
                     .padding(horizontal = 9.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1931,13 +2070,17 @@ private fun FailedSendBubbleRow(
                 text = "编辑",
                 fontSize = 12.sp,
                 color = c.secondaryInk,
-                modifier = Modifier.clickable(onClick = onEdit),
+                modifier = Modifier
+                    .grokLiquidInteractive(freeDrag = false, onClick = onEdit)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
             )
             Text(
                 text = "删除",
                 fontSize = 12.sp,
                 color = c.tertiaryInk,
-                modifier = Modifier.clickable(onClick = onDelete),
+                modifier = Modifier
+                    .grokLiquidInteractive(freeDrag = false, onClick = onDelete)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
     }
@@ -1983,7 +2126,7 @@ private fun EmptyChatPlaceholder(
 
 private fun shouldShowTimestampDivider(prevAt: Double?, current: WireMessage): Boolean {
     if (current.at <= 0.0) return false
-    if (current.kind != "text" && current.kind != "options") return false
+    if (current.kind != "text" && current.kind != "options" && current.kind != "screen") return false
     if (prevAt == null || prevAt <= 0.0) return true
     val prevSec = if (prevAt > 10_000_000_000.0) prevAt / 1000.0 else prevAt
     val currSec = if (current.at > 10_000_000_000.0) current.at / 1000.0 else current.at

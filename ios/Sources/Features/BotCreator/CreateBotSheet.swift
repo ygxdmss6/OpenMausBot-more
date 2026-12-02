@@ -38,7 +38,7 @@ struct CreateBotSheet: View {
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
 
                 HStack {
-                    Button {
+                    GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 11) {
                         Haptics.light()
                         dismiss()
                     } label: {
@@ -46,14 +46,12 @@ struct CreateBotSheet: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(GrokTheme.primaryInk(scheme))
                             .frame(width: 38, height: 38)
-                            .background(GrokTheme.raisedSurface(scheme))
-                            .clipShape(Circle())
+                            .grokFloatingGlass(in: Circle(), shadowRadius: 8, shadowY: 2)
                     }
-                    .buttonStyle(.plain)
 
                     Spacer()
 
-                    Button {
+                    GrokLiquidButton(pressScale: 1.08, maxStretch: 0.28, maxShift: 10) {
                         Haptics.light()
                         onSwitchToNewGroup()
                     } label: {
@@ -66,10 +64,8 @@ struct CreateBotSheet: View {
                         .foregroundStyle(GrokTheme.secondaryInk(scheme))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(GrokTheme.raisedSurface(scheme))
-                        .clipShape(Capsule())
+                        .grokFloatingGlass(in: Capsule(), shadowRadius: 8, shadowY: 2)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 18)
@@ -122,8 +118,8 @@ struct CreateBotSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
 
-            // 底部全宽圆角胶囊「创建」主按钮
-            Button {
+            // 底部全宽圆角胶囊「创建」主按钮（液态随指形变）
+            GrokLiquidButton(pressScale: 1.045, maxStretch: 0.18, maxShift: 8) {
                 Task { await submitCreate() }
             } label: {
                 HStack(spacing: 8) {
@@ -140,7 +136,6 @@ struct CreateBotSheet: View {
                 .foregroundStyle(createButtonForeground)
                 .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
             .disabled(creating || trimmedName.isEmpty)
             .padding(.horizontal, 22)
             .padding(.top, 8)
@@ -215,7 +210,7 @@ struct CreateBotSheet: View {
                     .frame(width: 54, height: 54)
                     .scaleEffect(active ? 1.06 : 1.0)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(pressScale: 1.12, maxStretch: 0.28, maxShift: 8, cornerRadius: 999))
             }
         }
     }
@@ -246,7 +241,7 @@ struct CreateBotSheet: View {
                     }
                     .frame(width: 40, height: 40)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(pressScale: 1.14, maxStretch: 0.30, maxShift: 8, cornerRadius: 999))
             }
         }
     }

@@ -26,9 +26,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.util.UUID
 
@@ -85,6 +87,13 @@ data class FailedSendItem(
     val createdAt: Double,
 )
 
+/** 实时 SSE 画面帧缓存。 */
+data class LiveScreenFrame(
+    val bitmap: Bitmap,
+    val surface: String?,
+    val atMs: Long,
+)
+
 /**
  * 全局应用状态中心（1:1 复刻 iOS `AppStore.swift`）：
  * 负责多服务器配对与局域网竞速直连、SSE 逐字节实时事件流、发消息防断流保底同步、
@@ -106,6 +115,13 @@ class AppStore(context: Context) {
         private set
     var localMascotShapes by mutableStateOf<Map<String, String>>(emptyMap())
         private set
+    var hostScreenUrl by mutableStateOf("")
+        private set
+    var hostScreenToken by mutableStateOf("")
+        private set
+    var liveScreenFramesByBot by mutableStateOf<Map<String, LiveScreenFrame>>(emptyMap())
+        private set
+    private var liveScreensEnabled = false
 
     // MARK: - 业务状态
     var connectionState by mutableStateOf<ConnectionState>(ConnectionState.Disconnected)
@@ -203,6 +219,25 @@ class AppStore(context: Context) {
         appearance = AppAppearance.fromWire(vault.loadAppearance())
         preferredHeroBotId = vault.loadHeroBotId()
         localMascotShapes = vault.loadLocalShapes()
+        hostScreenUrl = vault.loadHostScreenUrl()
+        hostScreenToken = vault.loadHostScreenToken()
+    }
+
+    fun saveHostScreenConfig(url: String, token: String) {
+        val cleanUrl = url.trim()
+        val cleanToken = token.trim()
+        hostScreenUrl = cleanUrl
+        hostScreenToken = cleanToken
+        vault.saveHostScreenUrl(cleanUrl)
+        vault.saveHostScreenToken(cleanToken)
+    }
+
+    fun setLiveScreensEnabled(enabled: Boolean) {
+        if (liveScreensEnabled == enabled) return
+        liveScreensEnabled = enabled
+        if (apiClient != null && sseJob?.isActive == true) {
+            startEventStreamLoop()
+        }
     }
 
     fun updateAppearance(next: AppAppearance) {
@@ -449,7 +484,7 @@ class AppStore(context: Context) {
             while (isActive) {
                 val client = apiClient ?: return@launch
                 try {
-                    client.openEventStream(sseCursor).collect { envelope ->
+                    client.openEventStream(sseCursor, includeScreens = liveScreensEnabled).collect { envelope ->
                         backoffMs = 1000L
                         if (!envelope.id.isNullOrEmpty()) {
                             sseCursor = envelope.id
@@ -549,6 +584,15 @@ class AppStore(context: Context) {
                         pendingThinkingThreads = pendingThinkingThreads - event.threadId
                     }
                     liveRevision++
+                }
+            }
+            is ServerFrame.Screen -> {
+                if (frame.botId.isNotEmpty() && frame.png.isNotEmpty()) {
+                    decodeBase64Bitmap(frame.png)?.let { bmp ->
+                        liveScreenFramesByBot = liveScreenFramesByBot + (
+                            frame.botId to LiveScreenFrame(bmp, frame.surface, System.currentTimeMillis())
+                        )
+                    }
                 }
             }
             is ServerFrame.Unknown -> Unit
@@ -1325,7 +1369,45 @@ class AppStore(context: Context) {
         return client.fetchLocalVmInventory()
     }
 
-    private suspend fun decodeBase64Bitmap(raw: String): Bitmap? = withContext(Dispatchers.Default) {
+    suspend fun joinBotLocalVmUrl(botId: String, threadId: String, controlLeaseId: String): String? {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val res = client.joinBotLocalVm(botId, threadId, controlLeaseId)
+        val raw = res.joinUrl?.takeIf { it.isNotEmpty() } ?: return null
+        return client.resolveAbsoluteUrl(raw)
+    }
+
+    suspend fun captureHostScreen(maxWidth: Int = 1280, quality: Int = 68): Bitmap? {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val res = client.fetchHostScreen(
+            customBaseUrl = hostScreenUrl.takeIf { it.isNotEmpty() },
+            customToken = hostScreenToken.takeIf { it.isNotEmpty() },
+            maxWidth = maxWidth,
+            quality = quality,
+        )
+        val raw = res.png?.takeIf { it.isNotEmpty() } ?: return null
+        return decodeBase64Bitmap(raw)
+    }
+
+    fun openBrowserLiveStream(botId: String, threadId: String?, width: Int = 1080, height: Int = 720): Flow<BrowserLiveEvent>? {
+        val client = apiClient ?: return null
+        return client.openBrowserLiveStream(botId, threadId, width, height)
+    }
+
+    suspend fun sendBrowserAction(botId: String, threadId: String?, body: JsonObject) {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        client.postBrowserAction(botId, threadId, body)
+    }
+
+    fun screenMessageImagePath(threadId: String, messageId: String): String {
+        val client = apiClient
+        return client?.screenMessageImagePath(threadId, messageId)
+            ?: "/api/threads/$threadId/messages/$messageId/image"
+    }
+
+    fun latestScreenMessage(threadId: String): WireMessage? =
+        messagesByThread[threadId]?.lastOrNull { it.kind == "screen" && (it.hasImage == true || !it.png.isNullOrEmpty()) }
+
+    suspend fun decodeBase64Bitmap(raw: String): Bitmap? = withContext(Dispatchers.Default) {
         val pure = if (raw.startsWith("data:") && raw.contains(",")) {
             raw.substringAfter(",")
         } else {

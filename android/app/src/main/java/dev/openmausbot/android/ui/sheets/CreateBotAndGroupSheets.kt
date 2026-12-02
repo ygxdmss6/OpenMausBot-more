@@ -53,6 +53,8 @@ import dev.openmausbot.android.ui.components.BotMascotPreview
 import dev.openmausbot.android.ui.components.BotPaletteSwatch
 import dev.openmausbot.android.ui.components.MascotSilhouette
 import dev.openmausbot.android.ui.theme.LocalGrokColors
+import dev.openmausbot.android.ui.theme.grokFloatingGlass
+import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.launch
 
 /**
@@ -114,9 +116,8 @@ fun CreateBotSheet(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable(onClick = onDismiss),
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
+                        .grokFloatingGlass(CircleShape, elevation = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.primaryInk, modifier = Modifier.size(18.dp))
@@ -130,9 +131,8 @@ fun CreateBotSheet(
                     fontWeight = FontWeight.Medium,
                     color = c.secondaryInk,
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable(onClick = onSwitchToNewGroup)
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.08f, maxStretch = 0.28f, maxShiftDp = 10f, onClick = onSwitchToNewGroup)
+                        .grokFloatingGlass(CircleShape, elevation = 5.dp)
                         .padding(horizontal = 12.dp, vertical = 7.dp),
                 )
             }
@@ -191,14 +191,16 @@ fun CreateBotSheet(
                             Box(
                                 modifier = Modifier
                                     .size(50.dp)
+                                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.12f, maxStretch = 0.28f, maxShiftDp = 8f) {
+                                        selectedShape = shape
+                                    }
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(if (selected) c.cardSurface else Color.Transparent)
                                     .border(
                                         width = if (selected) 1.5.dp else 0.dp,
                                         color = if (selected) c.secondaryInk.copy(alpha = 0.45f) else Color.Transparent,
                                         shape = RoundedCornerShape(16.dp),
-                                    )
-                                    .clickable { selectedShape = shape },
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 BotMascotPreview(
@@ -227,13 +229,15 @@ fun CreateBotSheet(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
+                                    .grokLiquidInteractive(freeDrag = false, pressScale = 1.14f, maxStretch = 0.30f, maxShiftDp = 8f) {
+                                        selectedSwatch = swatch
+                                    }
                                     .clip(CircleShape)
                                     .border(
                                         width = if (selected) 2.dp else 0.dp,
                                         color = if (selected) c.secondaryInk.copy(alpha = 0.55f) else Color.Transparent,
                                         shape = CircleShape,
-                                    )
-                                    .clickable { selectedSwatch = swatch },
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
@@ -252,18 +256,13 @@ fun CreateBotSheet(
                 Text(errorMsg!!, fontSize = 13.sp, color = c.danger)
             }
 
-            // 底部全宽创建胶囊按钮
+            // 底部全宽创建胶囊按钮（液态随指形变）
             val canCreate = name.trim().isNotEmpty() && !creating
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (canCreate) (if (c.isDark) Color.White else Color(0xFF111318))
-                        else c.secondaryInk.copy(alpha = 0.45f)
-                    )
-                    .clickable(enabled = canCreate) {
+                    .grokLiquidInteractive(enabled = canCreate, freeDrag = false, pressScale = 1.045f, maxStretch = 0.18f, maxShiftDp = 8f) {
                         creating = true
                         errorMsg = null
                         scope.launch {
@@ -283,7 +282,12 @@ fun CreateBotSheet(
                                 creating = false
                             }
                         }
-                    },
+                    }
+                    .clip(CircleShape)
+                    .background(
+                        if (canCreate) (if (c.isDark) Color.White else Color(0xFF111318))
+                        else c.secondaryInk.copy(alpha = 0.45f)
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (creating) {
@@ -344,9 +348,8 @@ fun NewGroupSheet(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(CircleShape)
-                        .background(c.cardSurface)
-                        .clickable(onClick = onDismiss),
+                        .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onDismiss)
+                        .grokFloatingGlass(CircleShape, elevation = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.primaryInk, modifier = Modifier.size(18.dp))
@@ -385,9 +388,9 @@ fun NewGroupSheet(
                         fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (sel) Color.White else c.primaryInk,
                         modifier = Modifier
+                            .grokLiquidInteractive(freeDrag = false) { responderKind = kind }
                             .clip(CircleShape)
                             .background(if (sel) c.accent else c.cardSurface)
-                            .clickable { responderKind = kind }
                             .padding(horizontal = 13.dp, vertical = 8.dp),
                     )
                 }
@@ -406,11 +409,11 @@ fun NewGroupSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (checked) c.accent.copy(alpha = 0.12f) else c.cardSurface)
-                            .clickable {
+                            .grokLiquidInteractive(freeDrag = false, pressScale = 1.03f, maxStretch = 0.14f, maxShiftDp = 5f) {
                                 selectedIds = if (checked) selectedIds - bot.id else selectedIds + bot.id
                             }
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (checked) c.accent.copy(alpha = 0.12f) else c.cardSurface)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -431,9 +434,7 @@ fun NewGroupSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
-                    .clip(CircleShape)
-                    .background(if (canCreate) c.accent else c.raisedSurface)
-                    .clickable(enabled = canCreate) {
+                    .grokLiquidInteractive(enabled = canCreate, freeDrag = true, pressScale = 1.045f, maxStretch = 0.18f, maxShiftDp = 8f) {
                         creating = true
                         errorMsg = null
                         scope.launch {
@@ -447,7 +448,9 @@ fun NewGroupSheet(
                                 creating = false
                             }
                         }
-                    },
+                    }
+                    .clip(CircleShape)
+                    .background(if (canCreate) c.accent else c.raisedSurface),
                 contentAlignment = Alignment.Center,
             ) {
                 if (creating) {

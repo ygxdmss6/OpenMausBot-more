@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -304,6 +305,7 @@ data class WireMessage(
     val reaction: String? = null,
     val steered: Boolean? = null,
     val queued: Boolean? = null,
+    val hasImage: Boolean? = null,
     val png: String? = null,
     val mime: String? = null,
     val comm: MessageComm? = null,
@@ -595,6 +597,13 @@ sealed interface ServerFrame {
     data class BotsOrder(val botIds: List<String>) : ServerFrame
     data class GroupsOrder(val groupIds: List<String>) : ServerFrame
     data class Runtime(val event: RuntimeEvent) : ServerFrame
+    data class Screen(
+        val botId: String,
+        val threadId: String,
+        val surface: String? = null,
+        val png: String,
+        val mime: String? = null,
+    ) : ServerFrame
     data class Unknown(val kind: String) : ServerFrame
 
     companion object {
@@ -648,6 +657,14 @@ sealed interface ServerFrame {
                     "runtime" -> {
                         val evEl = obj["event"] ?: return null
                         Runtime(json.decodeFromJsonElement<RuntimeEvent>(evEl))
+                    }
+                    "screen" -> {
+                        val bid = obj["botId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val tid = obj["threadId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val surface = obj["surface"]?.jsonPrimitive?.contentOrNull
+                        val png = obj["png"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val mime = obj["mime"]?.jsonPrimitive?.contentOrNull
+                        Screen(bid, tid, surface, png, mime)
                     }
                     else -> Unknown(kind)
                 }
@@ -836,3 +853,81 @@ data class LocalVmInventoryPayload(
     val problem: String? = null,
     val instances: List<LocalVmInventoryInstance> = emptyList(),
 )
+
+// MARK: - 本机桌面画面与内置浏览器实时流模型
+
+@Serializable
+data class HostScreenResponse(
+    val png: String? = null,
+    val mime: String? = null,
+    val at: Double? = null,
+    val host: String? = null,
+)
+
+@Serializable
+data class BrowserLiveTab(
+    val tabId: String,
+    val title: String? = null,
+    val url: String? = null,
+    val active: Boolean? = null,
+)
+
+sealed interface BrowserLiveEvent {
+    data class Ready(val viewerId: String) : BrowserLiveEvent
+    data class Frame(
+        val seq: Int,
+        val data: String,
+        val format: String,
+        val deviceWidth: Int,
+        val deviceHeight: Int,
+    ) : BrowserLiveEvent
+    data class Control(val held: Boolean, val owned: Boolean, val controlling: Boolean) : BrowserLiveEvent
+    data class Url(val url: String) : BrowserLiveEvent
+    data class Tabs(val tabs: List<BrowserLiveTab>) : BrowserLiveEvent
+    data class Waiting(val reason: String) : BrowserLiveEvent
+    data class Error(val message: String, val retryable: Boolean, val asleep: Boolean) : BrowserLiveEvent
+    data object Heartbeat : BrowserLiveEvent
+
+    companion object {
+        fun decode(eventName: String?, rawJson: String, json: Json = WireJson): BrowserLiveEvent? {
+            val obj = runCatching { json.decodeFromString<JsonObject>(rawJson) }.getOrNull() ?: return null
+            val kind = eventName ?: obj["type"]?.jsonPrimitive?.contentOrNull ?: return null
+            return when (kind) {
+                "ready" -> {
+                    val vid = obj["viewerId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return null
+                    Ready(vid)
+                }
+                "frame" -> {
+                    val seq = obj["seq"]?.jsonPrimitive?.intOrNull ?: return null
+                    val data = obj["data"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return null
+                    val format = obj["format"]?.jsonPrimitive?.contentOrNull ?: "jpeg"
+                    val meta = obj["metadata"] as? JsonObject
+                    val w = meta?.get("deviceWidth")?.jsonPrimitive?.intOrNull ?: 1280
+                    val h = meta?.get("deviceHeight")?.jsonPrimitive?.intOrNull ?: 800
+                    Frame(seq, data, format, w.coerceAtLeast(1), h.coerceAtLeast(1))
+                }
+                "control" -> Control(
+                    held = obj["held"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    owned = obj["owned"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    controlling = obj["controlling"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                "url" -> Url(obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                "tabs" -> {
+                    val tabsEl = obj["tabs"]
+                    val parsed = if (tabsEl != null) {
+                        runCatching { json.decodeFromJsonElement<List<BrowserLiveTab>>(tabsEl) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    Tabs(parsed)
+                }
+                "waiting" -> Waiting(obj["reason"]?.jsonPrimitive?.contentOrNull ?: "busy")
+                "error" -> Error(
+                    message = obj["message"]?.jsonPrimitive?.contentOrNull ?: "浏览器实时画面中断",
+                    retryable = obj["retryable"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    asleep = obj["asleep"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+                "heartbeat" -> Heartbeat
+                else -> null
+            }
+        }
+    }
+}

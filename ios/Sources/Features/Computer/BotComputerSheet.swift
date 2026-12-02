@@ -4,22 +4,24 @@ import OpenMausBotCore
 
 enum ComputerSheetTab: String, CaseIterable, Identifiable {
     case screen
+    case browser
     case fleet
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .screen: return "屏幕"
+        case .browser: return "浏览器"
         case .fleet: return "全部云机"
         }
     }
 }
 
-/// 1:1 复刻电脑版「Bot 屏幕与工作位置管理窗口」+「全部云机总览」：
-/// - 实时查看云端桌面 / VPS / 私有桌面画面（支持定时刷新与全屏双指缩放）；
-/// - 3×2 六宫格一键切换工作位置（自动 / 云端桌面 / 私有桌面 / 这台 Mac / 浏览器 / 关闭）及 Boat/VPS 后端；
-/// - 一键启动/唤醒/休眠云电脑、接管控制/交还控制、打开远程桌面；
-/// - 全部云机总览页支持统一查看所有 Bot 所在电脑及云端桌面实例并一键休眠省费。
+/// 1:1 复刻电脑版「Bot 屏幕与工作位置管理窗口」+「内置浏览器实时画面」+「全部云机总览」：
+/// - 实时查看云端桌面 / VPS / 私有桌面 / 这台 Mac 桌面画面（SSE 实时帧 + 定时抓帧 + 全屏双指缩放）；
+/// - 完整支持「这台 Mac」只读投屏伴侣与最近工作快照回退，附带一键配置与测试连接；
+/// - 完整接入原版内置浏览器 SSE 实时画面与触控交互（点击、滚动、前后退、地址栏跳转、输入文字、接管控制）；
+/// - 3×2 六宫格一键切换工作位置，全按钮覆盖苹果原生「液态玻璃随指拉成椭圆」灵动交互。
 struct BotComputerSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -35,13 +37,39 @@ struct BotComputerSheet: View {
     @State private var localVmStatus: LocalVmStatus?
     @State private var controlSnapshot: BotComputerControlSnapshot?
     @State private var previewImage: UIImage?
+    @State private var previewBadge: String?
     @State private var capturingFrame = false
     @State private var actionBusyLabel: String?
     @State private var errorMessage: String?
     @State private var infoMessage: String?
-    @State private var showFullscreenPreview = false
+    @State private var fullscreenImage: UIImage?
+    @State private var fullscreenTitle: String = ""
     @State private var pendingLocalAutoConfirm = false
     @State private var controlLeaseId = UUID().uuidString
+
+    // 这台 Mac 实时投屏状态与设置
+    @State private var hostScreenConnected = false
+    @State private var hostScreenLastError: String?
+    @State private var showHostBridgeConfig = false
+    @State private var draftHostScreenUrl = ""
+    @State private var draftHostScreenToken = ""
+    @State private var testingHostScreen = false
+
+    // 内置浏览器实时交互流状态
+    @State private var browserImage: UIImage?
+    @State private var browserDeviceWidth: Int = 1280
+    @State private var browserDeviceHeight: Int = 800
+    @State private var browserViewerId: String?
+    @State private var browserUrlText: String = ""
+    @State private var browserControlling = false
+    @State private var browserHeld = false
+    @State private var browserWaitingReason: String?
+    @State private var browserErrorText: String?
+    @State private var browserStreamNonce = 0
+    @State private var browserConnecting = false
+    @State private var showBrowserTypePrompt = false
+    @State private var browserTypeInput = ""
+    @State private var browserTypePressEnter = true
 
     // 全部云机总览状态
     @State private var loadingFleet = false
@@ -87,6 +115,10 @@ struct BotComputerSheet: View {
         resolvedSurface == "vm" && localVmStatus?.ready == true
     }
 
+    private var isLocalSurface: Bool {
+        resolvedSurface == "local"
+    }
+
     private var canCaptureLiveScreen: Bool {
         isCloudReady || isVmReady
     }
@@ -101,39 +133,86 @@ struct BotComputerSheet: View {
         return boxReady || vpsReady || computerStatus?.configured == true
     }
 
+    private var sseLiveScreenImage: UIImage? {
+        guard let bot else { return nil }
+        return store.liveScreenFramesByBot[bot.id]?.image
+    }
+
+    private var displayedScreenImage: UIImage? {
+        if canCaptureLiveScreen {
+            return previewImage ?? sseLiveScreenImage
+        }
+        if isLocalSurface {
+            return previewImage ?? sseLiveScreenImage
+        }
+        return sseLiveScreenImage ?? previewImage
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // 电脑版同款居中圆角分段胶囊切换（屏幕 / 全部云机）
                 topSegmentHeader
 
-                if activeTab == .screen {
+                switch activeTab {
+                case .screen:
                     screenTabBody
-                } else {
+                case .browser:
+                    browserTabBody
+                case .fleet:
                     fleetTabBody
                 }
             }
             .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .onAppear {
+                store.setLiveScreensEnabled(true)
+                draftHostScreenUrl = store.hostScreenUrl
+                draftHostScreenToken = store.hostScreenToken
+            }
+            .onDisappear {
+                store.setLiveScreensEnabled(false)
+            }
             .task(id: "\(selectedBotId):\(activeTab.rawValue)") {
                 if selectedBotId.isEmpty, let first = store.heroBot ?? store.bots.first {
                     selectedBotId = first.id
                 }
                 await store.loadServerComputerConfig()
-                if activeTab == .screen {
+                switch activeTab {
+                case .screen:
                     await reloadBotComputerState(alsoCapture: true)
-                } else {
+                case .browser:
+                    break
+                case .fleet:
                     await reloadFleetInventory()
                 }
             }
+            // 云端桌面 / 私有桌面定时抓帧
             .task(id: "poll:\(selectedBotId):\(resolvedSurface):\(canCaptureLiveScreen):\(activeTab.rawValue)") {
                 guard activeTab == .screen && canCaptureLiveScreen else { return }
                 while !Task.isCancelled {
-                    let intervalSec: UInt64 = (bot?.isWorking == true) ? 4 : 18
+                    let intervalSec: UInt64 = (bot?.isWorking == true) ? 3 : 14
                     try? await Task.sleep(nanoseconds: intervalSec * 1_000_000_000)
                     if Task.isCancelled { break }
                     await captureFrame(silent: true)
                 }
+            }
+            // 这台 Mac 实时投屏轮询
+            .task(id: "hostPoll:\(selectedBotId):\(resolvedSurface):\(activeTab.rawValue):\(store.hostScreenUrl):\(store.hostScreenToken)") {
+                guard activeTab == .screen && isLocalSurface else { return }
+                await captureHostScreenFrame(silent: true)
+                while !Task.isCancelled {
+                    let intervalMs: UInt64 = hostScreenConnected
+                        ? ((bot?.isWorking == true) ? 1_400 : 2_800)
+                        : 7_500
+                    try? await Task.sleep(nanoseconds: intervalMs * 1_000_000)
+                    if Task.isCancelled { break }
+                    await captureHostScreenFrame(silent: true)
+                }
+            }
+            // 内置浏览器 SSE 实时交互流
+            .task(id: "browserLive:\(selectedBotId):\(activeTab.rawValue):\(browserStreamNonce)") {
+                guard activeTab == .browser, let currentBot = bot else { return }
+                await runBrowserLiveStream(bot: currentBot)
             }
             .alert("切换到「这台 Mac」确认", isPresented: $pendingLocalAutoConfirm) {
                 Button("取消", role: .cancel) {}
@@ -143,101 +222,109 @@ struct BotComputerSheet: View {
             } message: {
                 Text("当前 Bot 处于自动审批模式，切换到「这台 Mac」后它可以直接访问你电脑上的文件与应用。确认切换吗？")
             }
-            .fullScreenCover(isPresented: $showFullscreenPreview) {
-                if let img = previewImage {
-                    LocalImageFullscreenViewer(image: img, title: "\(bot?.name ?? "Bot") 的屏幕")
+            .sheet(isPresented: $showHostBridgeConfig) {
+                hostScreenConfigSheet
+            }
+            .sheet(isPresented: $showBrowserTypePrompt) {
+                browserTypeInputSheet
+            }
+            .fullScreenCover(isPresented: Binding(
+                get: { fullscreenImage != nil },
+                set: { if !$0 { fullscreenImage = nil } }
+            )) {
+                if let img = fullscreenImage {
+                    LocalImageFullscreenViewer(image: img, title: fullscreenTitle)
                 }
             }
         }
     }
 
-    // MARK: - 顶部居中圆角分段栏（对齐电脑版截图）
+    // MARK: - 顶部居中圆角分段栏（屏幕 / 浏览器 / 全部云机）
 
     private var topSegmentHeader: some View {
-        HStack {
-            Button {
+        HStack(spacing: 8) {
+            GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 9) {
                 Task {
-                    if activeTab == .screen {
+                    switch activeTab {
+                    case .screen:
                         await reloadBotComputerState(alsoCapture: true)
-                    } else {
+                    case .browser:
+                        browserStreamNonce += 1
+                    case .fleet:
                         await reloadFleetInventory()
                     }
                 }
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .frame(width: 34, height: 34)
-                    .background(GrokTheme.cardSurface(scheme))
-                    .clipShape(Circle())
+                    .grokFloatingGlass(cornerRadius: 17)
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("刷新")
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(ComputerSheetTab.allCases) { tab in
                     let active = activeTab == tab
-                    Button {
-                        Haptics.light()
-                        withAnimation(.easeInOut(duration: 0.16)) {
+                    GrokLiquidButton(pressScale: 1.06, maxStretch: 0.24, maxShift: 7, highlightCornerRadius: 999) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                             activeTab = tab
                         }
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Text(tab.title)
-                                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
-                            if tab == .screen && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady) {
+                                .font(.system(size: 13, weight: active ? .semibold : .medium))
+                                .lineLimit(1)
+                            if tab == .screen && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady || hostScreenConnected) {
                                 Circle()
                                     .fill(Color.green)
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: 5.5, height: 5.5)
+                            } else if tab == .browser && (browserImage != nil || browserControlling) {
+                                Circle()
+                                    .fill(browserControlling ? GrokTheme.accent : Color.green)
+                                    .frame(width: 5.5, height: 5.5)
                             }
                         }
                         .foregroundStyle(active ? GrokTheme.primaryInk(scheme) : GrokTheme.secondaryInk(scheme))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
                         .background(active ? GrokTheme.appBackground(scheme) : Color.clear)
                         .clipShape(Capsule())
-                        .shadow(color: active ? Color.black.opacity(scheme == .dark ? 0.25 : 0.06) : .clear, radius: 4, y: 1)
+                        .shadow(color: active ? Color.black.opacity(scheme == .dark ? 0.28 : 0.08) : .clear, radius: 4, y: 1)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(3)
-            .background(GrokTheme.cardSurface(scheme))
-            .clipShape(Capsule())
+            .grokFloatingGlass(cornerRadius: 999)
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            Button {
+            GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 9) {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .frame(width: 34, height: 34)
-                    .background(GrokTheme.cardSurface(scheme))
-                    .clipShape(Circle())
+                    .grokFloatingGlass(cornerRadius: 17)
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("关闭")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.top, 12)
         .padding(.bottom, 10)
     }
 
-    // MARK: - 「屏幕」标签页（1:1 复刻截图结构）
+    // MARK: - 1. 「屏幕」标签页
 
     private var screenTabBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let bot {
-                    // 1. 「{Bot名} 的屏幕」实时预览区
                     screenPreviewSection(bot: bot)
 
-                    // 报错 / 提示条
                     if let errorMessage, !errorMessage.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -253,7 +340,7 @@ struct BotComputerSheet: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.red.opacity(0.65))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.grokLiquid(cornerRadius: 999))
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
@@ -277,7 +364,6 @@ struct BotComputerSheet: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
-                    // 已接管控制横幅
                     if isControlHeld {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
@@ -298,12 +384,12 @@ struct BotComputerSheet: View {
                                 }
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
+                                .padding(.vertical, 9.5)
                                 .background(GrokTheme.accent)
                                 .foregroundStyle(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.grokLiquid(cornerRadius: 12))
                             .disabled(actionBusyLabel != nil)
                         }
                         .padding(14)
@@ -315,15 +401,13 @@ struct BotComputerSheet: View {
                         )
                     }
 
-                    // 快捷操作栏（刷新画面 / 接管控制 / 打开远程桌面 / 休眠或停止）
                     if canCaptureLiveScreen {
                         computerQuickActionsRow(bot: bot)
+                    } else if isLocalSurface {
+                        localMacQuickActionsRow(bot: bot)
                     }
 
-                    // 2. 「{Bot名} 的工作位置」3×2 六宫格（1:1 复刻截图！）
                     whereBotWorksCard(bot: bot)
-
-                    // 3. 「内置浏览器开关」卡片
                     browserToggleCard(bot: bot)
                 } else {
                     Text("尚未加载到任何 Bot")
@@ -337,8 +421,6 @@ struct BotComputerSheet: View {
             .padding(.bottom, 28)
         }
     }
-
-    // MARK: - 1. 实时屏幕预览画框
 
     private func screenPreviewSection(bot: WireBot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -361,6 +443,11 @@ struct BotComputerSheet: View {
                         Text("已接管控制")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    } else if isLocalSurface && hostScreenConnected {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                        Text("Mac 实时桌面")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(GrokTheme.primaryInk(scheme))
                     } else {
                         Text(surfaceBadgeText)
                             .font(.system(size: 12))
@@ -373,35 +460,56 @@ struct BotComputerSheet: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(GrokTheme.cardSurface(scheme))
 
-                if let img = previewImage, canCaptureLiveScreen {
+                if let img = displayedScreenImage {
                     Button {
-                        showFullscreenPreview = true
+                        fullscreenImage = img
+                        fullscreenTitle = "\(bot.name) 的屏幕"
                     } label: {
-                        ZStack(alignment: .topTrailing) {
+                        ZStack {
                             Image(uiImage: img)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            HStack(spacing: 4) {
-                                if capturingFrame {
-                                    ProgressView().controlSize(.mini).tint(.white)
-                                } else {
-                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                        .font(.system(size: 10.5, weight: .semibold))
+                            VStack {
+                                HStack {
+                                    if let badge = previewBadge, !badge.isEmpty {
+                                        HStack(spacing: 4) {
+                                            if hostScreenConnected || canCaptureLiveScreen {
+                                                Circle().fill(Color.green).frame(width: 5.5, height: 5.5)
+                                            }
+                                            Text(badge)
+                                                .font(.system(size: 10.5, weight: .medium))
+                                        }
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 8.5)
+                                        .padding(.vertical, 4.5)
+                                        .background(Color.black.opacity(0.60))
+                                        .clipShape(Capsule())
+                                    }
+                                    Spacer()
+                                    HStack(spacing: 4) {
+                                        if capturingFrame {
+                                            ProgressView().controlSize(.mini).tint(.white)
+                                        } else {
+                                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                        }
+                                        Text("全屏查看")
+                                            .font(.system(size: 11, weight: .medium))
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Color.black.opacity(0.62))
+                                    .clipShape(Capsule())
                                 }
-                                Text("全屏查看")
-                                    .font(.system(size: 11, weight: .medium))
+                                Spacer()
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.62))
-                            .clipShape(Capsule())
                             .padding(10)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.grokLiquid(pressScale: 1.02, maxStretch: 0.08, maxShift: 4, cornerRadius: 16))
                 } else {
                     screenPlaceholderContent(bot: bot)
                 }
@@ -417,40 +525,86 @@ struct BotComputerSheet: View {
 
     @ViewBuilder
     private func screenPlaceholderContent(bot: WireBot) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 9) {
             if loadingStatus || actionBusyLabel != nil || (canCaptureLiveScreen && capturingFrame) {
                 ProgressView()
                 Text(actionBusyLabel ?? (canCaptureLiveScreen ? "正在获取实时画面…" : "正在检查电脑状态…"))
                     .font(.system(size: 13))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
-            } else if resolvedSurface == "local" {
+            } else if isLocalSurface {
                 Image(systemName: "desktopcomputer")
-                    .font(.system(size: 26))
+                    .font(.system(size: 25))
                     .foregroundStyle(GrokTheme.accent)
                 Text("当前正在使用你这台 Mac")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
-                Text("\(bot.name) 可直接使用你 Mac 上的窗口、应用与文件。本机实时屏幕预览仅在电脑端采集显示。")
-                    .font(.system(size: 12))
+                Text(hostScreenLastError ?? "在 Mac 双击启动只读桌面投屏伴侣后，即可在手机实时观看这台 Mac 的屏幕。")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
+                    .lineLimit(3)
+                HStack(spacing: 8) {
+                    Button {
+                        draftHostScreenUrl = store.hostScreenUrl
+                        draftHostScreenToken = store.hostScreenToken
+                        showHostBridgeConfig = true
+                    } label: {
+                        Label("配置 Mac 投屏", systemImage: "slider.horizontal.3")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7.5)
+                            .background(GrokTheme.accent)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
+
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                            activeTab = .browser
+                        }
+                    } label: {
+                        Label("看内置浏览器", systemImage: "globe")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7.5)
+                            .background(GrokTheme.raisedSurface(scheme))
+                            .foregroundStyle(GrokTheme.primaryInk(scheme))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
+                }
             } else if resolvedSurface == "cloud" {
                 cloudPlaceholderView(bot: bot)
             } else if resolvedSurface == "vm" {
                 vmPlaceholderView(bot: bot)
             } else if resolvedSurface == "browser" {
                 Image(systemName: "globe")
-                    .font(.system(size: 26))
+                    .font(.system(size: 25))
                     .foregroundStyle(GrokTheme.accent)
-                Text("当前仅使用内置浏览器")
+                Text("当前正在使用内置浏览器")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
-                Text("\(bot.name) 会通过内置浏览器访问网页与填写表单，不占用完整桌面。")
-                    .font(.system(size: 12))
+                Text("\(bot.name) 正在专属浏览器中浏览网页与操作，可随时切到实时交互画面观看或接管。")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                        activeTab = .browser
+                    }
+                } label: {
+                    Label("查看实时浏览器画面", systemImage: "play.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(GrokTheme.accent)
+                        .foregroundStyle(.white)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
             } else if resolvedSurface == "off" {
                 Image(systemName: "power")
                     .font(.system(size: 26))
@@ -465,19 +619,33 @@ struct BotComputerSheet: View {
                     .padding(.horizontal, 18)
             } else {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 26))
+                    .font(.system(size: 25))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                 Text("自动分配工作位置")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
-                Text("发消息后服务端会按任务需要自动选择内置浏览器、这台 Mac 或云端桌面。")
-                    .font(.system(size: 12))
+                Text("发消息后服务端会自动选择内置浏览器、这台 Mac 或云端桌面；也可点上方「浏览器」直看网页实时流。")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 18)
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                        activeTab = .browser
+                    }
+                } label: {
+                    Label("打开实时浏览器画面", systemImage: "globe")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7.5)
+                        .background(GrokTheme.raisedSurface(scheme))
+                        .foregroundStyle(GrokTheme.primaryInk(scheme))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
             }
         }
-        .padding(16)
+        .padding(14)
     }
 
     @ViewBuilder
@@ -518,7 +686,7 @@ struct BotComputerSheet: View {
                         .foregroundStyle(.white)
                         .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 999))
                 .disabled(actionBusyLabel != nil || bot.isWorking)
             }
         }
@@ -548,103 +716,440 @@ struct BotComputerSheet: View {
                     .foregroundStyle(.white)
                     .clipShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.grokLiquid(cornerRadius: 999))
             .disabled(actionBusyLabel != nil || bot.isWorking)
         }
     }
 
     // MARK: - 快捷操作栏
 
+    private func localMacQuickActionsRow(bot: WireBot) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                Task { await captureHostScreenFrame(silent: false) }
+            } label: {
+                Label("刷新桌面", systemImage: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9.5)
+                    .background(GrokTheme.cardSurface(scheme))
+                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.grokLiquid(cornerRadius: 12))
+            .disabled(capturingFrame)
+
+            Button {
+                draftHostScreenUrl = store.hostScreenUrl
+                draftHostScreenToken = store.hostScreenToken
+                showHostBridgeConfig = true
+            } label: {
+                Label(hostScreenConnected ? "投屏设置" : "配置投屏", systemImage: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9.5)
+                    .background(hostScreenConnected ? GrokTheme.cardSurface(scheme) : GrokTheme.accent)
+                    .foregroundStyle(hostScreenConnected ? GrokTheme.primaryInk(scheme) : Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.grokLiquid(cornerRadius: 12))
+
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                    activeTab = .browser
+                }
+            } label: {
+                Label("浏览器", systemImage: "globe")
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9.5)
+                    .background(GrokTheme.cardSurface(scheme))
+                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.grokLiquid(cornerRadius: 12))
+        }
+    }
+
     private func computerQuickActionsRow(bot: WireBot) -> some View {
         HStack(spacing: 8) {
             Button {
-                Haptics.light()
                 Task { await captureFrame(silent: false) }
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
                     .font(.system(size: 13, weight: .medium))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 9.5)
                     .background(GrokTheme.cardSurface(scheme))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.grokLiquid(cornerRadius: 12))
             .disabled(capturingFrame || actionBusyLabel != nil)
 
             if !isControlHeld {
                 Button {
-                    Haptics.medium()
                     Task { await toggleTakeControl(take: true) }
                 } label: {
                     Label("接管控制", systemImage: "hand.raised.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
+                        .padding(.vertical, 9.5)
                         .background(GrokTheme.accent)
                         .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 12))
                 .disabled(actionBusyLabel != nil)
             }
 
-            if isCloudReady {
+            if isCloudReady || isVmReady {
                 Button {
-                    Haptics.light()
                     Task { await openRemoteDesktop() }
                 } label: {
                     Label("远程桌面", systemImage: "arrow.up.right.square")
                         .font(.system(size: 13, weight: .medium))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
+                        .padding(.vertical, 9.5)
                         .background(GrokTheme.cardSurface(scheme))
                         .foregroundStyle(GrokTheme.primaryInk(scheme))
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 12))
                 .disabled(actionBusyLabel != nil)
+            }
 
-                if computerStatus?.teamComputer == nil {
-                    Button {
-                        Haptics.medium()
-                        Task { await runCloudSleep() }
-                    } label: {
-                        Label("休眠", systemImage: "moon.fill")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(GrokTheme.cardSurface(scheme))
-                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(actionBusyLabel != nil || bot.isWorking)
+            if isCloudReady && computerStatus?.teamComputer == nil {
+                Button {
+                    Task { await runCloudSleep() }
+                } label: {
+                    Label("休眠", systemImage: "moon.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9.5)
+                        .background(GrokTheme.cardSurface(scheme))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+                .buttonStyle(.grokLiquid(cornerRadius: 12))
+                .disabled(actionBusyLabel != nil || bot.isWorking)
             } else if isVmReady && localVmStatus?.mode == "per-bot" {
                 Button {
-                    Haptics.medium()
                     Task { await runLocalVmLifecycle(action: "stop", sharedMode: false) }
                 } label: {
                     Label("停止", systemImage: "stop.fill")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
+                        .padding(.vertical, 9.5)
                         .background(GrokTheme.cardSurface(scheme))
                         .foregroundStyle(GrokTheme.secondaryInk(scheme))
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.grokLiquid(cornerRadius: 12))
                 .disabled(actionBusyLabel != nil || bot.isWorking)
             }
         }
     }
 
-    // MARK: - 2. 「{Bot名} 的工作位置」3×2 六宫格卡片（1:1 对齐电脑版截图）
+    // MARK: - 2. 「浏览器」实时可交互画面标签页（原版服务端原生支持）
+
+    private var browserTabBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let bot {
+                    // 顶部导航与地址栏
+                    HStack(spacing: 6) {
+                        Button {
+                            Task { await postBrowserSimpleAction(type: "back") }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                .frame(width: 34, height: 34)
+                                .background(GrokTheme.cardSurface(scheme))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
+                        .disabled(!browserControlling)
+                        .opacity(browserControlling ? 1 : 0.45)
+
+                        Button {
+                            Task { await postBrowserSimpleAction(type: "forward") }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                .frame(width: 34, height: 34)
+                                .background(GrokTheme.cardSurface(scheme))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
+                        .disabled(!browserControlling)
+                        .opacity(browserControlling ? 1 : 0.45)
+
+                        Button {
+                            Task {
+                                if browserControlling {
+                                    await postBrowserSimpleAction(type: "reload")
+                                } else {
+                                    browserStreamNonce += 1
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                .frame(width: 34, height: 34)
+                                .background(GrokTheme.cardSurface(scheme))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
+
+                        HStack(spacing: 6) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 12))
+                                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                            TextField("输入网址后回车跳转", text: $browserUrlText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .keyboardType(.URL)
+                                .submitLabel(.go)
+                                .disabled(!browserControlling)
+                                .onSubmit {
+                                    let raw = browserUrlText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !raw.isEmpty else { return }
+                                    let target = raw.contains("://") ? raw : "https://\(raw)"
+                                    Task { await postBrowserActionDict(["type": "navigate", "url": target]) }
+                                }
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
+                        .background(GrokTheme.cardSurface(scheme))
+                        .clipShape(Capsule())
+                    }
+
+                    // 实时浏览器画框（接管控制后可直接点击画面操作！）
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(GrokTheme.cardSurface(scheme))
+
+                        if let img = browserImage {
+                            GeometryReader { geo in
+                                ZStack {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .frame(width: geo.size.width, height: geo.size.height)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { location in
+                                            if browserControlling {
+                                                let pt = mapTapToBrowserDevice(
+                                                    location: location,
+                                                    containerSize: geo.size,
+                                                    imageSize: img.size,
+                                                    deviceWidth: browserDeviceWidth,
+                                                    deviceHeight: browserDeviceHeight
+                                                )
+                                                Haptics.light()
+                                                Task { await sendBrowserClick(x: pt.x, y: pt.y) }
+                                            } else {
+                                                fullscreenImage = img
+                                                fullscreenTitle = "\(bot.name) 的浏览器"
+                                            }
+                                        }
+
+                                    VStack {
+                                        HStack {
+                                            HStack(spacing: 5) {
+                                                Circle()
+                                                    .fill(browserControlling ? GrokTheme.accent : Color.green)
+                                                    .frame(width: 6, height: 6)
+                                                Text(browserControlling ? "已接管 · 轻点画面即可点击" : "实时同步中")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                            }
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4.5)
+                                            .background(Color.black.opacity(0.62))
+                                            .clipShape(Capsule())
+
+                                            Spacer()
+
+                                            GrokLiquidButton(pressScale: 1.07, maxStretch: 0.22, maxShift: 6) {
+                                                fullscreenImage = img
+                                                fullscreenTitle = "\(bot.name) 的浏览器"
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                    Text("全屏")
+                                                        .font(.system(size: 11, weight: .medium))
+                                                }
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                                .background(Color.black.opacity(0.62))
+                                                .clipShape(Capsule())
+                                            }
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(10)
+                                }
+                            }
+                        } else {
+                            VStack(spacing: 10) {
+                                if browserConnecting {
+                                    ProgressView()
+                                    Text("正在连接 \(bot.name) 的实时浏览器画面…")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                } else if let waitReason = browserWaitingReason {
+                                    ProgressView()
+                                    Text("正在等待浏览器画面（\(waitReason)）…")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                } else {
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 26))
+                                        .foregroundStyle(GrokTheme.accent)
+                                    Text(browserErrorText ?? "\(bot.name) 尚未打开浏览器页面")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 16)
+                                    Text("当 Bot 浏览网页或你点下方「接管控制」唤醒浏览器时，实时画面会自动呈现在这里。")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal, 20)
+                                    Button {
+                                        browserStreamNonce += 1
+                                    } label: {
+                                        Label("重新连接画面", systemImage: "arrow.clockwise")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 8)
+                                            .background(GrokTheme.accent)
+                                            .foregroundStyle(.white)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.grokLiquid(cornerRadius: 999))
+                                }
+                            }
+                            .padding(16)
+                        }
+                    }
+                    .aspectRatio(
+                        max(1.2, min(2.0, CGFloat(browserDeviceWidth) / CGFloat(max(1, browserDeviceHeight)))),
+                        contentMode: .fit
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(browserControlling ? GrokTheme.accent : GrokTheme.hairline(scheme), lineWidth: browserControlling ? 1.6 : 0.7)
+                    )
+
+                    // 浏览器控制与交互工具条
+                    HStack(spacing: 8) {
+                        Button {
+                            Task {
+                                await postBrowserSimpleAction(type: browserControlling ? "release" : "take")
+                            }
+                        } label: {
+                            Label(
+                                browserControlling ? "交还给 \(bot.name)" : "接管浏览器控制",
+                                systemImage: browserControlling ? "hand.raised.slash.fill" : "hand.raised.fill"
+                            )
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(browserControlling ? GrokTheme.cardSurface(scheme) : GrokTheme.accent)
+                            .foregroundStyle(browserControlling ? GrokTheme.primaryInk(scheme) : Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 12))
+                        .disabled(browserViewerId == nil)
+
+                        if browserControlling {
+                            Button {
+                                browserTypeInput = ""
+                                showBrowserTypePrompt = true
+                            } label: {
+                                Label("输入", systemImage: "keyboard")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(GrokTheme.cardSurface(scheme))
+                                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.grokLiquid(cornerRadius: 12))
+
+                            Button {
+                                Task { await sendBrowserWheel(deltaY: -360) }
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .frame(width: 38, height: 38)
+                                    .background(GrokTheme.cardSurface(scheme))
+                                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.grokLiquid(cornerRadius: 12))
+
+                            Button {
+                                Task { await sendBrowserWheel(deltaY: 360) }
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .frame(width: 38, height: 38)
+                                    .background(GrokTheme.cardSurface(scheme))
+                                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.grokLiquid(cornerRadius: 12))
+                        } else {
+                            Button {
+                                Task { await postBrowserSimpleAction(type: "restart") }
+                            } label: {
+                                Label("重启", systemImage: "arrow.counterclockwise")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(GrokTheme.cardSurface(scheme))
+                                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.grokLiquid(cornerRadius: 12))
+                        }
+                    }
+
+                    if browserHeld && !browserControlling {
+                        Text("另一台设备正在接管此浏览器，点击「接管浏览器控制」可切换至本机。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    }
+                } else {
+                    Text("尚未加载到任何 Bot")
+                        .font(.system(size: 14))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 28)
+        }
+    }
+
+    // MARK: - 3. 「{Bot名} 的工作位置」3×2 六宫格
 
     private struct PlaceChoice: Identifiable {
         let id: String
-        let mode: String? // nil 表示自动
+        let mode: String?
         let title: String
         let subtitle: String?
         let icon: String
@@ -681,7 +1186,6 @@ struct BotComputerSheet: View {
                     let isSelected = (choice.mode == nil && (bot.computer == nil || bot.computer?.isEmpty == true))
                         || (choice.mode != nil && bot.computer == choice.mode)
                     Button {
-                        Haptics.light()
                         guard !isSelected else { return }
                         if choice.mode == "local" && bot.approvalMode == "auto" {
                             pendingLocalAutoConfirm = true
@@ -714,7 +1218,7 @@ struct BotComputerSheet: View {
                                 .stroke(isSelected ? GrokTheme.accent.opacity(0.7) : GrokTheme.hairline(scheme), lineWidth: isSelected ? 1.3 : 0.7)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.grokLiquid(pressScale: 1.05, maxStretch: 0.20, maxShift: 6, cornerRadius: 12))
                     .disabled(actionBusyLabel != nil)
                 }
             }
@@ -764,7 +1268,7 @@ struct BotComputerSheet: View {
         case "vm":
             return "\(bot.name) 会在你电脑本地的隔离容器私有桌面中运行，保护宿主机环境。"
         case "local":
-            return "\(bot.name) 可以在这里使用你的文件和应用程序。"
+            return "\(bot.name) 可以在这里使用你的文件和应用程序；开启 Mac 桌面投屏伴侣后即可在手机实时观看。"
         case "browser":
             return "\(bot.name) 只使用自带的专属浏览器读取网页和填写表单。"
         case "off":
@@ -784,8 +1288,6 @@ struct BotComputerSheet: View {
         default: return "自动"
         }
     }
-
-    // MARK: - 3. 内置浏览器开关卡片
 
     private func browserToggleCard(bot: WireBot) -> some View {
         let enabled = bot.browser != false && (store.serverComputerConfig?.features?.browser != false)
@@ -820,7 +1322,7 @@ struct BotComputerSheet: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    // MARK: - 「全部云机」总览标签页
+    // MARK: - 4. 「全部云机」总览标签页
 
     private var fleetTabBody: some View {
         ScrollView {
@@ -830,7 +1332,6 @@ struct BotComputerSheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 56)
                 } else {
-                    // 1. Boat 云端桌面实例
                     fleetSection(title: "云端桌面（Boat）", icon: "cloud.fill") {
                         let boats = boatsPayload?.instances ?? []
                         if boats.isEmpty {
@@ -856,11 +1357,11 @@ struct BotComputerSheet: View {
                                         }
                                         .font(.system(size: 12.5, weight: .medium))
                                         .padding(.horizontal, 11)
-                                        .padding(.vertical, 5)
+                                        .padding(.vertical, 5.5)
                                         .background(GrokTheme.raisedSurface(scheme))
                                         .foregroundStyle(GrokTheme.primaryInk(scheme))
                                         .clipShape(Capsule())
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.grokLiquid(cornerRadius: 999))
                                         .disabled(item.inUse == true || actionBusyLabel != nil)
                                     }
                                 }
@@ -869,7 +1370,6 @@ struct BotComputerSheet: View {
                         }
                     }
 
-                    // 2. 自建 VPS & 私有桌面实例（有数据时展示）
                     if let vpsList = vpsPayload?.instances, !vpsList.isEmpty {
                         fleetSection(title: "自建 VPS 云电脑", icon: "server.rack") {
                             ForEach(vpsList) { item in
@@ -908,7 +1408,6 @@ struct BotComputerSheet: View {
                         }
                     }
 
-                    // 3. 全部 Bot 当前工作位置一览（轻点任意 Bot 立即切过去管理）
                     fleetSection(title: "全部 Bot 工作位置（点选切换管理）", icon: "desktopcomputer") {
                         let rowByBot = Dictionary(
                             overviewRows.filter { $0.threadId == nil }.map { ($0.botId, $0) },
@@ -921,9 +1420,8 @@ struct BotComputerSheet: View {
                             let stateLabel = row.map { localizedMachineState($0.state) }
 
                             Button {
-                                Haptics.light()
                                 selectedBotId = b.id
-                                withAnimation(.easeInOut(duration: 0.16)) {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
                                     activeTab = .screen
                                 }
                             } label: {
@@ -963,7 +1461,7 @@ struct BotComputerSheet: View {
                                 .padding(.vertical, 4)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.grokLiquid(pressScale: 1.025, maxStretch: 0.12, maxShift: 5, cornerRadius: 12))
                         }
                     }
                 }
@@ -993,6 +1491,148 @@ struct BotComputerSheet: View {
         }
     }
 
+    // MARK: - 弹窗：Mac 桌面投屏伴侣设置
+
+    private var hostScreenConfigSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("如何开启这台 Mac 实时桌面查看")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(GrokTheme.primaryInk(scheme))
+                        Text("1. 在 Mac 上双击仓库中的 scripts/start-mac-screen-bridge.command；\n2. 首次启动在「系统设置 → 隐私与安全性 → 录屏与系统录音」允许终端；\n3. 将终端里显示的投屏口令粘贴到下方（若和服务器在同一局域网，地址留空会自动探测 :8801）。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(14)
+                    .background(GrokTheme.cardSurface(scheme))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("投屏服务地址（可选，留空自动探测同主机 :8801）")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        TextField("例如 http://192.168.x.x:8801 或隧道地址", text: $draftHostScreenUrl)
+                            .font(.system(size: 14))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .keyboardType(.URL)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(GrokTheme.cardSurface(scheme))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("投屏鉴权口令（Bearer Token）")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        SecureField("粘贴终端显示的投屏口令", text: $draftHostScreenToken)
+                            .font(.system(size: 14))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(GrokTheme.cardSurface(scheme))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    Button {
+                        Task {
+                            testingHostScreen = true
+                            store.saveHostScreenConfig(url: draftHostScreenUrl, token: draftHostScreenToken)
+                            await captureHostScreenFrame(silent: false)
+                            testingHostScreen = false
+                            if hostScreenConnected {
+                                showHostBridgeConfig = false
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if testingHostScreen {
+                                ProgressView().tint(.white)
+                            }
+                            Text(testingHostScreen ? "正在连接 Mac 屏幕…" : "保存并立即连接桌面")
+                                .font(.system(size: 14.5, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(GrokTheme.accent)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.grokLiquid(cornerRadius: 14))
+                    .disabled(testingHostScreen)
+
+                    if let err = hostScreenLastError, !err.isEmpty {
+                        Text(err)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(16)
+            }
+            .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
+            .navigationTitle("Mac 桌面投屏设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showHostBridgeConfig = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    // MARK: - 弹窗：向内置浏览器输入文字
+
+    private var browserTypeInputSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("向当前聚焦的网页输入框发送文字")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                TextField("请输入要发送的内容", text: $browserTypeInput)
+                    .font(.system(size: 15))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(GrokTheme.cardSurface(scheme))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Toggle("输入完成后按回车（Enter）", isOn: $browserTypePressEnter)
+                    .font(.system(size: 14))
+                Button {
+                    let text = browserTypeInput
+                    let pressEnter = browserTypePressEnter
+                    showBrowserTypePrompt = false
+                    Task { await sendBrowserTypedText(text, pressEnter: pressEnter) }
+                } label: {
+                    Text("发送到浏览器")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(GrokTheme.accent)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.grokLiquid(cornerRadius: 13))
+                .disabled(browserTypeInput.isEmpty && !browserTypePressEnter)
+                Spacer()
+            }
+            .padding(16)
+            .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
+            .navigationTitle("输入文字")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showBrowserTypePrompt = false }
+                }
+            }
+        }
+        .presentationDetents([.fraction(0.36)])
+    }
+
     // MARK: - 网络动作与状态同步
 
     private func reloadBotComputerState(alsoCapture: Bool) async {
@@ -1016,8 +1656,11 @@ struct BotComputerSheet: View {
 
         if alsoCapture && canCaptureLiveScreen {
             await captureFrame(silent: true)
-        } else if !canCaptureLiveScreen {
+        } else if alsoCapture && effective == "local" {
+            await captureHostScreenFrame(silent: true)
+        } else if !canCaptureLiveScreen && effective != "local" {
             previewImage = nil
+            previewBadge = nil
         }
     }
 
@@ -1034,6 +1677,7 @@ struct BotComputerSheet: View {
             }
             if let img {
                 previewImage = img
+                previewBadge = isVmReady ? "私有桌面实时画面" : "云端桌面实时画面"
                 if !silent { errorMessage = nil }
             }
         } catch {
@@ -1042,6 +1686,218 @@ struct BotComputerSheet: View {
             }
         }
     }
+
+    private func captureHostScreenFrame(silent: Bool) async {
+        guard let bot else { return }
+        capturingFrame = true
+        defer { capturingFrame = false }
+        do {
+            if let img = try await store.captureHostScreen() {
+                previewImage = img
+                previewBadge = "Mac 实时桌面"
+                hostScreenConnected = true
+                hostScreenLastError = nil
+                if !silent {
+                    errorMessage = nil
+                    infoMessage = "已连接 Mac 实时桌面"
+                }
+                return
+            }
+        } catch {
+            hostScreenConnected = false
+            hostScreenLastError = error.localizedDescription
+            if !silent {
+                errorMessage = "未能连接 Mac 桌面投屏：\(error.localizedDescription)"
+            }
+        }
+
+        // 投屏未开启时，优先回退展示该线程最新一条 screen 快照，不让画框空白
+        if previewImage == nil, let snap = store.latestScreenMessage(for: bot.threadId) {
+            if let inlinePng = snap.png, !inlinePng.isEmpty, let img = store.decodeBase64Image(inlinePng) {
+                previewImage = img
+                previewBadge = "最近工作快照"
+            } else {
+                let path = store.screenMessageImagePath(threadId: bot.threadId, messageId: snap.id)
+                if let img = await store.loadImage(path: path) {
+                    previewImage = img
+                    previewBadge = "最近工作快照"
+                }
+            }
+        }
+    }
+
+    // MARK: - 内置浏览器 SSE 实时流与触控事件
+
+    private func runBrowserLiveStream(bot: WireBot) async {
+        browserConnecting = true
+        browserErrorText = nil
+        browserWaitingReason = nil
+        guard let stream = await store.openBrowserLiveStream(botId: bot.id, threadId: bot.threadId) else {
+            browserConnecting = false
+            browserErrorText = "尚未连接到服务器"
+            return
+        }
+        do {
+            for try await event in stream {
+                if Task.isCancelled { break }
+                browserConnecting = false
+                switch event {
+                case .ready(let viewerId):
+                    browserViewerId = viewerId
+                    browserErrorText = nil
+                case .frame(let seq, let data, _, let w, let h):
+                    browserDeviceWidth = w
+                    browserDeviceHeight = h
+                    browserWaitingReason = nil
+                    browserErrorText = nil
+                    if let img = store.decodeBase64Image(data) {
+                        browserImage = img
+                    }
+                    if let vid = browserViewerId {
+                        Task {
+                            try? await store.sendBrowserAction(
+                                botId: bot.id,
+                                threadId: bot.threadId,
+                                body: ["type": "ack", "viewerId": vid, "seq": seq]
+                            )
+                        }
+                    }
+                case .control(let held, _, let controlling):
+                    browserHeld = held
+                    browserControlling = controlling
+                case .url(let url):
+                    if !url.isEmpty {
+                        browserUrlText = url
+                    }
+                case .tabs:
+                    break
+                case .waiting(let reason):
+                    browserWaitingReason = reason
+                case .error(let message, _, _):
+                    browserErrorText = message
+                case .heartbeat:
+                    break
+                }
+            }
+        } catch {
+            if !Task.isCancelled {
+                browserConnecting = false
+                browserErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func postBrowserSimpleAction(type: String) async {
+        var payload: [String: Any] = ["type": type]
+        if let vid = browserViewerId {
+            payload["viewerId"] = vid
+        }
+        await postBrowserActionDict(payload)
+    }
+
+    private func postBrowserActionDict(_ dict: [String: Any]) async {
+        guard let bot else { return }
+        var payload = dict
+        if payload["viewerId"] == nil, let vid = browserViewerId {
+            payload["viewerId"] = vid
+        }
+        do {
+            try await store.sendBrowserAction(botId: bot.id, threadId: bot.threadId, body: payload)
+        } catch {
+            browserErrorText = error.localizedDescription
+            Haptics.warning()
+        }
+    }
+
+    private func mapTapToBrowserDevice(
+        location: CGPoint,
+        containerSize: CGSize,
+        imageSize: CGSize,
+        deviceWidth: Int,
+        deviceHeight: Int
+    ) -> CGPoint {
+        guard containerSize.width > 1, containerSize.height > 1,
+              imageSize.width > 1, imageSize.height > 1 else {
+            return CGPoint(x: Double(deviceWidth) * 0.5, y: Double(deviceHeight) * 0.5)
+        }
+        let imgAspect = imageSize.width / imageSize.height
+        let boxAspect = containerSize.width / containerSize.height
+        let renderedWidth: CGFloat
+        let renderedHeight: CGFloat
+        if imgAspect > boxAspect {
+            renderedWidth = containerSize.width
+            renderedHeight = containerSize.width / imgAspect
+        } else {
+            renderedHeight = containerSize.height
+            renderedWidth = containerSize.height * imgAspect
+        }
+        let offsetX = (containerSize.width - renderedWidth) * 0.5
+        let offsetY = (containerSize.height - renderedHeight) * 0.5
+        let normX = min(max((location.x - offsetX) / max(renderedWidth, 1), 0), 1)
+        let normY = min(max((location.y - offsetY) / max(renderedHeight, 1), 0), 1)
+        return CGPoint(
+            x: (normX * CGFloat(deviceWidth)).rounded(),
+            y: (normY * CGFloat(deviceHeight)).rounded()
+        )
+    }
+
+    private func sendBrowserClick(x: CGFloat, y: CGFloat) async {
+        let ix = Int(x)
+        let iy = Int(y)
+        await postBrowserActionDict([
+            "type": "input_mouse",
+            "event": "mousePressed",
+            "x": ix,
+            "y": iy,
+            "button": "left",
+            "clickCount": 1,
+        ])
+        await postBrowserActionDict([
+            "type": "input_mouse",
+            "event": "mouseReleased",
+            "x": ix,
+            "y": iy,
+            "button": "left",
+            "clickCount": 1,
+        ])
+    }
+
+    private func sendBrowserWheel(deltaY: Int) async {
+        await postBrowserActionDict([
+            "type": "input_mouse",
+            "event": "mouseWheel",
+            "x": browserDeviceWidth / 2,
+            "y": browserDeviceHeight / 2,
+            "deltaX": 0,
+            "deltaY": deltaY,
+        ])
+    }
+
+    private func sendBrowserTypedText(_ text: String, pressEnter: Bool) async {
+        if !text.isEmpty {
+            await postBrowserActionDict([
+                "type": "input_keyboard",
+                "event": "char",
+                "text": text,
+            ])
+        }
+        if pressEnter {
+            await postBrowserActionDict([
+                "type": "input_keyboard",
+                "event": "keyDown",
+                "key": "Enter",
+                "code": "Enter",
+            ])
+            await postBrowserActionDict([
+                "type": "input_keyboard",
+                "event": "keyUp",
+                "key": "Enter",
+                "code": "Enter",
+            ])
+        }
+    }
+
+    // MARK: - 工作位置与云机控制
 
     private func applyPlaceSelection(mode: String?, acknowledgeLocalAuto: Bool) async {
         guard let bot else { return }
@@ -1058,6 +1914,7 @@ struct BotComputerSheet: View {
                 acknowledgeLocalAuto: acknowledgeLocalAuto ? true : nil
             )
             previewImage = nil
+            previewBadge = nil
             await reloadBotComputerState(alsoCapture: true)
         } catch {
             errorMessage = error.localizedDescription
@@ -1073,6 +1930,7 @@ struct BotComputerSheet: View {
         do {
             try await store.updateBotComputer(botId: bot.id, cloudBackend: backend)
             previewImage = nil
+            previewBadge = nil
             await reloadBotComputerState(alsoCapture: true)
         } catch {
             errorMessage = error.localizedDescription
@@ -1120,6 +1978,7 @@ struct BotComputerSheet: View {
             let status = try await store.runBotComputerAction(botId: bot.id, action: "sleep")
             computerStatus = status
             previewImage = nil
+            previewBadge = nil
             infoMessage = "云端桌面已进入休眠"
             await reloadBotComputerState(alsoCapture: false)
         } catch {
@@ -1137,7 +1996,10 @@ struct BotComputerSheet: View {
         do {
             let status = try await store.runBotLocalVmAction(botId: bot.id, action: action, sharedMode: sharedMode)
             localVmStatus = status
-            if action == "stop" { previewImage = nil }
+            if action == "stop" {
+                previewImage = nil
+                previewBadge = nil
+            }
             await reloadBotComputerState(alsoCapture: action != "stop")
         } catch {
             errorMessage = error.localizedDescription
@@ -1180,7 +2042,17 @@ struct BotComputerSheet: View {
                 )
                 controlSnapshot = snap
             }
-            if let url = try await store.joinBotComputerURL(botId: bot.id, threadId: bot.threadId) {
+            let url: URL?
+            if isVmReady {
+                url = try await store.joinBotLocalVmURL(
+                    botId: bot.id,
+                    threadId: bot.threadId,
+                    controlLeaseId: controlLeaseId
+                )
+            } else {
+                url = try await store.joinBotComputerURL(botId: bot.id, threadId: bot.threadId)
+            }
+            if let url {
                 openURL(url)
             } else {
                 errorMessage = "服务端未返回远程桌面地址"
@@ -1241,8 +2113,8 @@ struct BotComputerSheet: View {
     }
 }
 
-/// 本地实时截屏全屏双指缩放查看器。
-private struct LocalImageFullscreenViewer: View {
+/// 本地实时截屏 / 快照全屏双指缩放查看器。
+struct LocalImageFullscreenViewer: View {
     @Environment(\.dismiss) private var dismiss
     let image: UIImage
     let title: String
