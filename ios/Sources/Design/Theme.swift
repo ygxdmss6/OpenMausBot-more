@@ -158,7 +158,7 @@ enum Haptics {
 }
 
 /// 原版 Grok Bot / iOS 26 液态毛玻璃悬浮容器修饰器（带顶部镜面折射高光描边与柔和通透层次）。
-struct GrokFloatingGlassModifier<S: Shape>: ViewModifier {
+struct GrokFloatingGlassModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     let shape: S
     let shadowRadius: CGFloat
@@ -204,7 +204,7 @@ struct GrokFloatingGlassModifier<S: Shape>: ViewModifier {
 }
 
 extension View {
-    func grokFloatingGlass<S: Shape>(in shape: S, shadowRadius: CGFloat = 11, shadowY: CGFloat = 4) -> some View {
+    func grokFloatingGlass<S: InsettableShape>(in shape: S, shadowRadius: CGFloat = 11, shadowY: CGFloat = 4) -> some View {
         modifier(GrokFloatingGlassModifier(shape: shape, shadowRadius: shadowRadius, shadowY: shadowY))
     }
 

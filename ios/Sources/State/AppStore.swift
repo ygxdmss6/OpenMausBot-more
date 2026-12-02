@@ -196,7 +196,7 @@ final class AppStore {
         if cleanToken.isEmpty {
             keychain.deleteToken(for: hostScreenTokenKeychainId)
         } else {
-            keychain.saveToken(cleanToken, for: hostScreenTokenKeychainId)
+            try? keychain.saveToken(cleanToken, for: hostScreenTokenKeychainId)
         }
     }
 
