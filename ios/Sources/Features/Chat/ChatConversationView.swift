@@ -10,41 +10,70 @@ import OpenMausBotCore
 /// - 历史命令步骤自动归拢为单行折叠胶囊（`✓ 已执行 N 步操作 ⌄`），系统通知/自动审批噪音自动过滤，点开才展开命令清单；
 /// - Bot 工作中在消息流末尾直接展示旋转打转的小 Bot 吉祥物 + 趣味中文状态词（`正在琢磨 ⌄` / `正在一点点推进 ⌄`），点击小框展开实时命令；
 /// - 底部一体化大圆角液态毛玻璃悬浮胶囊输入栏（内嵌 `+` 选图与原生语音听写麦克风，有文字无缝变形发送键）。
-private enum ChatRenderEntry: Identifiable {
-    case message(WireMessage)
+/// 单条消息的预计算不可变渲染快照（单次 O(N) 算完时间分隔、连发聚拢、引用摘要与附件拆分，避免滚屏与打字时反复全量计算）。
+private struct PrecomputedMessageItem: Equatable {
+    let message: WireMessage
+    let showTimeDivider: Bool
+    let timeDividerText: String?
+    let showSpeakerName: Bool
+    let showSpeakerAvatar: Bool
+    let speakerBot: WireBot?
+    let speakerLocalShape: String?
+    let quotedSender: String?
+    let quotedSnippet: String?
+    let displayText: String
+    let imagePaths: [String]
+    let audioList: [WireAttachment]
+    let fileNames: [String]
+    let handoff: HandoffTarget?
+    let isShortUserPill: Bool
+    let isGroup: Bool
+}
+
+private enum ChatRenderEntry: Identifiable, Equatable {
+    case message(PrecomputedMessageItem)
     case activityRun(id: String, steps: [WireMessage], thinking: [String], at: Double)
 
     var id: String {
         switch self {
-        case .message(let msg): return msg.id
+        case .message(let item): return item.message.id
         case .activityRun(let id, _, _, _): return id
         }
     }
 
     var at: Double {
         switch self {
-        case .message(let msg): return msg.at
+        case .message(let item): return item.message.at
         case .activityRun(_, _, _, let at): return at
         }
     }
-
-    var wireMessage: WireMessage? {
-        if case .message(let msg) = self { return msg }
-        return nil
-    }
 }
 
-private struct ChatFeedSnapshot {
+private struct ChatFeedSnapshot: Equatable {
     let entries: [ChatRenderEntry]
     let tailSteps: [WireMessage]
     let tailThinking: [String]
+    let hasLiveStreamingText: Bool
+    let savedTextIds: [String]
+    let savedBotTextIds: Set<String>
+
+    static let empty = ChatFeedSnapshot(
+        entries: [],
+        tailSteps: [],
+        tailThinking: [],
+        hasLiveStreamingText: false,
+        savedTextIds: [],
+        savedBotTextIds: []
+    )
 }
 
-private struct BottomAnchorMaxYKey: PreferenceKey {
-    static let defaultValue: CGFloat = .infinity
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
+private struct FeedBuildKey: Equatable {
+    let threadId: String
+    let threadRevision: Int
+    let savedCount: Int
+    let shouldShowWorking: Bool
+    let memberIds: [String]
+    let isGroup: Bool
 }
 
 struct ChatConversationView: View {
@@ -71,6 +100,8 @@ struct ChatConversationView: View {
     @State private var suppressUnpinUntil: Date = .distantPast
     @State private var seenTextMessageIds: Set<String> = []
     @State private var forceScrollToken = 0
+    @State private var feedSnapshot: ChatFeedSnapshot = .empty
+    @State private var lastAutoScrollTime: Date = .distantPast
     @FocusState private var composerFocused: Bool
 
     private var pendingQueued: [PendingQueuedMessage] {
@@ -79,10 +110,6 @@ struct ChatConversationView: View {
 
     private var failedSends: [FailedSendItem] {
         store.failedSendsByThread[threadId] ?? []
-    }
-
-    private var savedTextMessageIds: [String] {
-        messages.filter { $0.kind == "text" && !$0.isLivePlaceholder }.map(\.id)
     }
 
     private var group: WireGroup? {
@@ -109,96 +136,10 @@ struct ChatConversationView: View {
         store.otherUnreadCount(excluding: target)
     }
 
-    private var messages: [WireMessage] {
-        store.displayedMessages(for: target).filter { message in
-            if message.reaction != nil { return false }
-            if message.kind == "digest" { return false }
-            if message.kind == "text" {
-                let hasText = !(message.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                let hasAtt = !(message.attachments?.isEmpty ?? true)
-                return hasText || hasAtt
-            }
-            if message.kind == "thinking" { return true }
-            if message.kind == "options" && message.card != nil { return true }
-            if message.kind == "activity" && message.tool != nil { return true }
-            if message.kind == "screen" && (message.hasImage == true || !(message.png?.isEmpty ?? true)) { return true }
-            return false
-        }
-    }
-
-    /// 按桌面端规则把连续工具命令与思考碎片归拢折叠；尾端进行中的步骤直接交给旋转小 Bot 工作框展示。
-    private var renderedFeed: ChatFeedSnapshot {
-        var entries: [ChatRenderEntry] = []
-        var runSteps: [WireMessage] = []
-        var runThinking: [String] = []
-        var runStartAt: Double = 0
-        var runAnchorId = ""
-
-        func flushBufferedRun() {
-            let visibleSteps = runSteps.filter { msg in
-                guard let tool = msg.tool else { return false }
-                return !ActivityHelpers.isSystemNoise(tool)
-            }
-            let nonEmptyThinking = runThinking.filter { !$0.isEmpty }
-            if !visibleSteps.isEmpty || !nonEmptyThinking.isEmpty {
-                entries.append(.activityRun(
-                    id: "run-\(runAnchorId)",
-                    steps: runSteps,
-                    thinking: nonEmptyThinking,
-                    at: runStartAt
-                ))
-            }
-            runSteps.removeAll()
-            runThinking.removeAll()
-            runStartAt = 0
-            runAnchorId = ""
-        }
-
-        for msg in messages {
-            if msg.kind == "activity", let tool = msg.tool {
-                if ActivityHelpers.resolveHandoff(message: msg, tool: tool, bots: store.bots) != nil {
-                    flushBufferedRun()
-                    entries.append(.message(msg))
-                } else {
-                    if runAnchorId.isEmpty {
-                        runAnchorId = msg.id
-                        runStartAt = msg.at
-                    }
-                    runSteps.append(msg)
-                }
-            } else if msg.kind == "thinking" {
-                let trimmed = (msg.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    if runAnchorId.isEmpty {
-                        runAnchorId = msg.id
-                        runStartAt = msg.at
-                    }
-                    runThinking.append(trimmed)
-                }
-            } else {
-                flushBufferedRun()
-                entries.append(.message(msg))
-            }
-        }
-
-        if shouldShowWorkingStatusRow {
-            let tailSteps = runSteps
-            let tailThinking = runThinking.filter { !$0.isEmpty }
-            return ChatFeedSnapshot(entries: entries, tailSteps: tailSteps, tailThinking: tailThinking)
-        } else {
-            flushBufferedRun()
-            return ChatFeedSnapshot(entries: entries, tailSteps: [], tailThinking: [])
-        }
-    }
-
     private var isWorking: Bool {
         if let group { return group.isCurrentlyWorking }
         if let bot { return bot.isWorking }
         return false
-    }
-
-    private var hasLiveStreamingText: Bool {
-        messages.contains { $0.isLivePlaceholder && !($0.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
     }
 
     private var concurrentWorkers: [WireBot] {
@@ -225,21 +166,256 @@ struct ChatConversationView: View {
         !concurrentWorkers.isEmpty || isWorking || store.pendingThinkingThreads.contains(threadId)
     }
 
+    private var currentThreadRevision: Int {
+        store.threadRevision(for: threadId)
+    }
+
+    private var feedBuildKey: FeedBuildKey {
+        FeedBuildKey(
+            threadId: threadId,
+            threadRevision: currentThreadRevision,
+            savedCount: store.messagesByThread[threadId]?.count ?? 0,
+            shouldShowWorking: shouldShowWorkingStatusRow,
+            memberIds: group?.memberIds ?? [],
+            isGroup: group != nil
+        )
+    }
+
+    /// 单次 O(N) 构建预计算渲染快照（仅在当前会话消息或工作状态真正变动时触发，输入框打字与其他群发言零开销）。
+    private func buildFeedSnapshot() -> ChatFeedSnapshot {
+        let allDisplayed = store.displayedMessages(for: target)
+        let filtered: [WireMessage] = allDisplayed.filter { message in
+            if message.reaction != nil { return false }
+            if message.kind == "digest" { return false }
+            if message.kind == "text" {
+                let hasText = !(message.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let hasAtt = !(message.attachments?.isEmpty ?? true)
+                return hasText || hasAtt
+            }
+            if message.kind == "thinking" { return true }
+            if message.kind == "options" && message.card != nil { return true }
+            if message.kind == "activity" && message.tool != nil { return true }
+            if message.kind == "screen" && (message.hasImage == true || !(message.png?.isEmpty ?? true)) { return true }
+            return false
+        }
+
+        // O(1) 查找表，彻底消灭循环内 O(N²) 查找
+        let msgById = Dictionary(filtered.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let botById = Dictionary(store.bots.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let isGroupChat = group != nil
+        let fallbackBotName = bot?.name ?? "Bot"
+
+        enum RawItem {
+            case message(WireMessage, HandoffTarget?)
+            case activityRun(id: String, steps: [WireMessage], thinking: [String], at: Double)
+
+            var at: Double {
+                switch self {
+                case .message(let msg, _): return msg.at
+                case .activityRun(_, _, _, let at): return at
+                }
+            }
+            var wireMessage: WireMessage? {
+                if case .message(let msg, _) = self { return msg }
+                return nil
+            }
+        }
+
+        var rawItems: [RawItem] = []
+        rawItems.reserveCapacity(filtered.count)
+        var runSteps: [WireMessage] = []
+        var runThinking: [String] = []
+        var runStartAt: Double = 0
+        var runAnchorId = ""
+        var hasLiveText = false
+        var savedTextIds: [String] = []
+        var savedBotTextIds: Set<String> = []
+
+        func flushBufferedRun() {
+            let visibleSteps = runSteps.filter { msg in
+                guard let tool = msg.tool else { return false }
+                return !ActivityHelpers.isSystemNoise(tool)
+            }
+            let nonEmptyThinking = runThinking.filter { !$0.isEmpty }
+            if !visibleSteps.isEmpty || !nonEmptyThinking.isEmpty {
+                rawItems.append(.activityRun(
+                    id: "run-\(runAnchorId)",
+                    steps: runSteps,
+                    thinking: nonEmptyThinking,
+                    at: runStartAt
+                ))
+            }
+            runSteps.removeAll(keepingCapacity: true)
+            runThinking.removeAll(keepingCapacity: true)
+            runStartAt = 0
+            runAnchorId = ""
+        }
+
+        for msg in filtered {
+            if msg.isLivePlaceholder && !(msg.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                hasLiveText = true
+            }
+            if msg.kind == "text" && !msg.isLivePlaceholder {
+                savedTextIds.append(msg.id)
+                if !msg.isUser {
+                    savedBotTextIds.insert(msg.id)
+                }
+            }
+
+            if msg.kind == "activity", let tool = msg.tool {
+                if let handoff = ActivityHelpers.resolveHandoff(message: msg, tool: tool, bots: store.bots) {
+                    flushBufferedRun()
+                    rawItems.append(.message(msg, handoff))
+                } else {
+                    if runAnchorId.isEmpty {
+                        runAnchorId = msg.id
+                        runStartAt = msg.at
+                    }
+                    runSteps.append(msg)
+                }
+            } else if msg.kind == "thinking" {
+                let trimmed = (msg.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    if runAnchorId.isEmpty {
+                        runAnchorId = msg.id
+                        runStartAt = msg.at
+                    }
+                    runThinking.append(trimmed)
+                }
+            } else {
+                flushBufferedRun()
+                rawItems.append(.message(msg, nil))
+            }
+        }
+
+        let tailSteps: [WireMessage]
+        let tailThinking: [String]
+        if shouldShowWorkingStatusRow {
+            tailSteps = runSteps
+            tailThinking = runThinking.filter { !$0.isEmpty }
+        } else {
+            flushBufferedRun()
+            tailSteps = []
+            tailThinking = []
+        }
+
+        var entries: [ChatRenderEntry] = []
+        entries.reserveCapacity(rawItems.count)
+
+        for index in rawItems.indices {
+            switch rawItems[index] {
+            case .activityRun(let id, let steps, let thinking, let at):
+                entries.append(.activityRun(id: id, steps: steps, thinking: thinking, at: at))
+
+            case .message(let message, let handoff):
+                let prevRaw: RawItem? = index > 0 ? rawItems[index - 1] : nil
+                let nextRaw: RawItem? = index + 1 < rawItems.count ? rawItems[index + 1] : nil
+                let prevMsg = prevRaw?.wireMessage
+                let nextMsg = nextRaw?.wireMessage
+
+                let showTimeDivider = shouldShowTimestampDivider(prevAt: prevRaw?.at, current: message)
+                let timeDividerText = showTimeDivider ? ChatTimestampFormatter.format(epochMs: message.at) : nil
+
+                let isSamePrevSpeaker = !showTimeDivider
+                    && prevMsg != nil
+                    && prevMsg?.isUser == false
+                    && prevMsg?.kind == "text"
+                    && prevMsg?.from?.botId == message.from?.botId
+
+                let nextShowsTimeDivider = nextMsg.map { shouldShowTimestampDivider(prevAt: message.at, current: $0) } ?? false
+                let isSameNextSpeaker = !nextShowsTimeDivider
+                    && nextMsg != nil
+                    && nextMsg?.isUser == false
+                    && nextMsg?.kind == "text"
+                    && nextMsg?.from?.botId == message.from?.botId
+
+                let showSpeakerName = isGroupChat && !message.isUser && message.kind == "text" && !isSamePrevSpeaker
+                let showSpeakerAvatar = isGroupChat && !message.isUser && message.kind == "text" && !isSameNextSpeaker
+
+                let speakerBot = message.from.flatMap { botById[$0.botId] }
+                let speakerShape = speakerBot.flatMap { store.localMascotShape(for: $0.id) }
+
+                let quotedMsg = message.replyToId.flatMap { msgById[$0] }
+                let quotedSender = quotedMsg.map { $0.isUser ? "你" : ($0.from?.name ?? fallbackBotName) }
+                let quotedSnippet = quotedMsg.map { MarkdownRenderCache.splitAttachments(for: $0.text ?? "").displayText }
+
+                let parsed = MarkdownRenderCache.splitAttachments(for: message.text ?? "")
+                let imagePaths = parsed.images.map(\.path) + (message.attachments?.filter { $0.kind == "image" }.map(\.path) ?? [])
+                let audioList = message.attachments?.filter { $0.kind == "audio" } ?? []
+                let fileNames = parsed.files.map(\.name) + (message.attachments?.filter { $0.kind == "file" }.compactMap(\.name) ?? [])
+
+                let isShortUserPill = message.isUser
+                    && quotedMsg == nil
+                    && imagePaths.isEmpty
+                    && audioList.isEmpty
+                    && fileNames.isEmpty
+                    && !parsed.displayText.contains("\n")
+                    && parsed.displayText.count <= 18
+
+                entries.append(.message(PrecomputedMessageItem(
+                    message: message,
+                    showTimeDivider: showTimeDivider,
+                    timeDividerText: timeDividerText,
+                    showSpeakerName: showSpeakerName,
+                    showSpeakerAvatar: showSpeakerAvatar,
+                    speakerBot: speakerBot,
+                    speakerLocalShape: speakerShape,
+                    quotedSender: quotedSender,
+                    quotedSnippet: quotedSnippet,
+                    displayText: parsed.displayText,
+                    imagePaths: imagePaths,
+                    audioList: audioList,
+                    fileNames: fileNames,
+                    handoff: handoff,
+                    isShortUserPill: isShortUserPill,
+                    isGroup: isGroupChat
+                )))
+            }
+        }
+
+        return ChatFeedSnapshot(
+            entries: entries,
+            tailSteps: tailSteps,
+            tailThinking: tailThinking,
+            hasLiveStreamingText: hasLiveText,
+            savedTextIds: savedTextIds,
+            savedBotTextIds: savedBotTextIds
+        )
+    }
+
+    private func refreshFeedSnapshot() {
+        let next = buildFeedSnapshot()
+        if next != feedSnapshot {
+            feedSnapshot = next
+        }
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let maxBubbleWidth = max(236, proxy.size.width * 0.85 - (group != nil ? 28 : 0))
-            ZStack(alignment: .top) {
+            ZStack {
                 ScrollViewReader { scrollProxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
-                            // 顶部给悬浮液态毛玻璃三件套留出舒适呼吸高度
+                            // 顶部给悬浮液态毛玻璃三件套留出固定呼吸高度
                             Color.clear.frame(height: 58)
 
                             if store.hasMoreByThread[threadId] == true {
                                 HStack {
                                     Spacer()
                                     Button {
-                                        Task { await store.loadOlderMessages(threadId: threadId) }
+                                        let anchorId = feedSnapshot.entries.first?.id
+                                        Task {
+                                            let added = await store.loadOlderMessages(threadId: threadId)
+                                            if added > 0 {
+                                                refreshFeedSnapshot()
+                                                if let anchorId {
+                                                    // 头部插入历史消息后立刻无动画锁回原首条位置，零瞬移
+                                                    try? await Task.sleep(nanoseconds: 16_000_000)
+                                                    scrollProxy.scrollTo(anchorId, anchor: .top)
+                                                }
+                                            }
+                                        }
                                     } label: {
                                         if store.loadingOlderThreads.contains(threadId) {
                                             ProgressView().controlSize(.small)
@@ -255,13 +431,11 @@ struct ChatConversationView: View {
                                 }
                             }
 
-                            let feed = renderedFeed
-
-                            if feed.entries.isEmpty && !shouldShowWorkingStatusRow {
+                            if feedSnapshot.entries.isEmpty && !shouldShowWorkingStatusRow {
                                 emptyPlaceholder
                             }
 
-                            ForEach(Array(feed.entries.enumerated()), id: \.element.id) { index, entry in
+                            ForEach(feedSnapshot.entries) { entry in
                                 switch entry {
                                 case .activityRun(_, let steps, let thinking, _):
                                     CollapsedActivityRunView(
@@ -271,47 +445,44 @@ struct ChatConversationView: View {
                                     )
                                     .id(entry.id)
 
-                                case .message(let message):
-                                    let prevEntry = index > 0 ? feed.entries[index - 1] : nil
-                                    let nextEntry = index + 1 < feed.entries.count ? feed.entries[index + 1] : nil
-                                    let prevMsg = prevEntry?.wireMessage
-                                    let nextMsg = nextEntry?.wireMessage
-                                    let showTimeDivider = shouldShowTimestampDivider(prevAt: prevEntry?.at, current: message)
-
-                                    let isSamePrevSpeaker = !showTimeDivider
-                                        && prevMsg != nil
-                                        && prevMsg?.isUser == false
-                                        && prevMsg?.kind == "text"
-                                        && prevMsg?.from?.botId == message.from?.botId
-
-                                    let nextShowsTimeDivider = nextMsg.map { shouldShowTimestampDivider(prevAt: message.at, current: $0) } ?? false
-                                    let isSameNextSpeaker = !nextShowsTimeDivider
-                                        && nextMsg != nil
-                                        && nextMsg?.isUser == false
-                                        && nextMsg?.kind == "text"
-                                        && nextMsg?.from?.botId == message.from?.botId
-
-                                    let showClusterName = group != nil
-                                        && !message.isUser
-                                        && message.kind == "text"
-                                        && !isSamePrevSpeaker
-
-                                    let showClusterAvatar = group != nil
-                                        && !message.isUser
-                                        && message.kind == "text"
-                                        && !isSameNextSpeaker
-
-                                    if showTimeDivider {
-                                        timestampDividerRow(epochMs: message.at)
-                                    }
-
-                                    messageRow(
-                                        message,
-                                        showSpeakerName: showClusterName,
-                                        showSpeakerAvatar: showClusterAvatar,
-                                        maxBubbleWidth: maxBubbleWidth
+                                case .message(let item):
+                                    ChatMessageRowView(
+                                        item: item,
+                                        threadId: threadId,
+                                        maxBubbleWidth: maxBubbleWidth,
+                                        showRaw: rawMessageIds.contains(item.message.id),
+                                        isSpeaking: store.speakingMessageId == item.message.id,
+                                        inlineScreenImage: (item.message.kind == "screen" && !(item.message.png?.isEmpty ?? true))
+                                            ? store.cachedOrDecodeBase64Image(cacheKey: item.message.id, raw: item.message.png ?? "")
+                                            : nil,
+                                        remoteScreenPath: item.message.kind == "screen"
+                                            ? store.screenMessageImagePath(threadId: threadId, messageId: item.message.id)
+                                            : "",
+                                        onReply: { msg in
+                                            replyToMessage = msg
+                                            composerFocused = true
+                                        },
+                                        onPreviewImagePath: { path in previewImagePath = path },
+                                        onPreviewInlineImage: { img in previewInlineImage = img },
+                                        onToggleSpeak: { msgId, text, botId, voiceId in
+                                            Task { await store.toggleSpeak(messageId: msgId, text: text, botId: botId, voiceId: voiceId) }
+                                        },
+                                        onPlayAudio: { path, msgId in
+                                            Task { await store.playAttachmentAudio(path: path, messageId: msgId) }
+                                        },
+                                        onToggleRaw: { msgId in
+                                            if rawMessageIds.contains(msgId) {
+                                                rawMessageIds.remove(msgId)
+                                            } else {
+                                                rawMessageIds.insert(msgId)
+                                            }
+                                        },
+                                        onToggleReaction: { msgId, emoji in
+                                            Task { await store.toggleReaction(threadId: threadId, messageId: msgId, emoji: emoji) }
+                                        }
                                     )
-                                    .id(message.id)
+                                    .equatable()
+                                    .id(item.message.id)
                                 }
                             }
 
@@ -321,9 +492,9 @@ struct ChatConversationView: View {
                                     bot: bot,
                                     groupMembers: groupMembers,
                                     workers: concurrentWorkers,
-                                    liveSteps: feed.tailSteps,
-                                    liveThinking: feed.tailThinking,
-                                    hasLiveStreamingText: hasLiveStreamingText,
+                                    liveSteps: feedSnapshot.tailSteps,
+                                    liveThinking: feedSnapshot.tailThinking,
+                                    hasLiveStreamingText: feedSnapshot.hasLiveStreamingText,
                                     leadingPadding: group != nil ? 28 : 2
                                 )
                                 .id("live-working-box")
@@ -336,33 +507,34 @@ struct ChatConversationView: View {
                                 }
                             }
 
+                            // 轻量底部哨兵：仅在进出屏幕边界瞬间触发一次，滚动全程零 GeometryReader/PreferenceKey 重绘开销
                             Color.clear
-                                .frame(height: 10)
-                                .background(
-                                    GeometryReader { anchorGeo in
-                                        Color.clear.preference(
-                                            key: BottomAnchorMaxYKey.self,
-                                            value: anchorGeo.frame(in: .named("chat-scroll-space")).maxY
-                                        )
-                                    }
-                                )
+                                .frame(height: 2)
+                                .onAppear {
+                                    isPinnedToBottom = true
+                                    if unreadBelowCount != 0 { unreadBelowCount = 0 }
+                                }
                                 .onDisappear {
-                                    if Date() >= suppressUnpinUntil && isPinnedToBottom {
+                                    if Date() >= suppressUnpinUntil {
                                         isPinnedToBottom = false
                                     }
                                 }
                                 .id("bottom-anchor")
+
+                            // 固定底部呼吸空间（替代动态 safeAreaInset，彻底消灭悬浮钮显隐引发的滚动区跳动瞬移）
+                            Color.clear.frame(height: 86)
                         }
+                        .scrollTargetLayout()
                         .padding(.horizontal, 14)
                     }
-                    .coordinateSpace(name: "chat-scroll-space")
+                    .defaultScrollAnchor(.bottom)
                     .scrollDismissesKeyboard(.interactively)
                     .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
                     .simultaneousGesture(
-                        DragGesture(minimumDistance: 8)
+                        DragGesture(minimumDistance: 6)
                             .onChanged { value in
-                                // 手指主动下滑翻看历史长文时，毫秒级切断自动滚底，绝不抢拉
-                                if value.translation.height > 14 {
+                                // 手指主动上翻看历史长文时毫秒级解除贴底，绝不抢拉
+                                if value.translation.height > 10 {
                                     suppressUnpinUntil = .distantPast
                                     if isPinnedToBottom {
                                         isPinnedToBottom = false
@@ -370,28 +542,13 @@ struct ChatConversationView: View {
                                 }
                             }
                     )
-                    .onPreferenceChange(BottomAnchorMaxYKey.self) { bottomMaxY in
-                        let viewportH = proxy.size.height
-                        guard viewportH > 0 else { return }
-                        if !bottomMaxY.isFinite || bottomMaxY > viewportH + 12 {
-                            if Date() >= suppressUnpinUntil && isPinnedToBottom {
-                                isPinnedToBottom = false
-                            }
-                        } else if bottomMaxY <= viewportH - 28 {
-                            if !isPinnedToBottom {
-                                isPinnedToBottom = true
-                            }
-                            if unreadBelowCount != 0 {
-                                unreadBelowCount = 0
-                            }
-                        }
+                    .onChange(of: feedBuildKey) { _, _ in
+                        refreshFeedSnapshot()
                     }
-                    .onChange(of: savedTextMessageIds) { _, newIds in
+                    .onChange(of: feedSnapshot.savedTextIds) { _, newIds in
                         let currentIdSet = Set(newIds)
                         if !seenTextMessageIds.isEmpty {
-                            let newlyArrivedBotCount = messages.filter {
-                                $0.kind == "text" && !$0.isLivePlaceholder && !$0.isUser && !seenTextMessageIds.contains($0.id)
-                            }.count
+                            let newlyArrivedBotCount = feedSnapshot.savedBotTextIds.subtracting(seenTextMessageIds).count
                             if newlyArrivedBotCount > 0 && !isPinnedToBottom {
                                 unreadBelowCount += newlyArrivedBotCount
                             }
@@ -399,28 +556,18 @@ struct ChatConversationView: View {
                         seenTextMessageIds = currentIdSet
 
                         if isPinnedToBottom {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
-                            }
-                        }
-                    }
-                    .onChange(of: messages.count) { _, _ in
-                        if isPinnedToBottom {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
-                            }
+                            scrollToBottomThrottled(scrollProxy, animated: true)
                         }
                     }
                     .onChange(of: shouldShowWorkingStatusRow) { _, working in
                         if working && isPinnedToBottom {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
-                            }
+                            scrollToBottomThrottled(scrollProxy, animated: true)
                         }
                     }
-                    .onChange(of: store.liveRevision) { _, _ in
-                        if isPinnedToBottom {
-                            scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+                    .onChange(of: currentThreadRevision) { _, _ in
+                        // 仅监听当前会话修订号 + 120ms 节流贴底，后台其他群发言零干扰
+                        if isPinnedToBottom && feedSnapshot.hasLiveStreamingText {
+                            scrollToBottomThrottled(scrollProxy, animated: false)
                         }
                     }
                     .onChange(of: forceScrollToken) { _, _ in
@@ -432,54 +579,57 @@ struct ChatConversationView: View {
                         }
                     }
                     .onAppear {
-                        seenTextMessageIds = Set(messages.filter { $0.kind == "text" && !$0.isLivePlaceholder }.map(\.id))
-                        suppressUnpinUntil = Date().addingTimeInterval(0.5)
-                        scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        VStack(spacing: 10) {
-                            if !isPinnedToBottom {
-                                HStack {
-                                    Spacer()
-                                    scrollToBottomButton
-                                }
-                                .padding(.horizontal, 16)
-                                .transition(.scale(scale: 0.85).combined(with: .opacity))
-                            }
-                            bottomFloatingComposerArea
-                        }
-                        .animation(.spring(duration: 0.24), value: isPinnedToBottom)
-                        .animation(.spring(duration: 0.24), value: unreadBelowCount)
+                        refreshFeedSnapshot()
+                        seenTextMessageIds = Set(feedSnapshot.savedTextIds)
+                        suppressUnpinUntil = Date().addingTimeInterval(0.45)
                     }
                 }
 
-                // 顶部悬浮液态毛玻璃三件套 + 聊天页内轻盈错误横幅（绝不静默吞错）
-                VStack(spacing: 6) {
-                    topFloatingHeaderBar
-                    if let err = store.bannerError, !err.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.orange)
-                            Text(err)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(GrokTheme.primaryInk(scheme))
-                                .lineLimit(2)
-                            Spacer()
-                            Button {
-                                store.bannerError = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                // 顶/底独立悬浮层（不参与 ScrollView 自身 frame 与 safeAreaInset 高度计算，绝不引发滚屏抖动）
+                VStack(spacing: 0) {
+                    VStack(spacing: 6) {
+                        topFloatingHeaderBar
+                        if let err = store.bannerError, !err.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.orange)
+                                Text(err)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                    .lineLimit(2)
+                                Spacer()
+                                Button {
+                                    store.bannerError = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                                }
+                                .buttonStyle(.grokLiquid(cornerRadius: 999))
                             }
-                            .buttonStyle(.grokLiquid(cornerRadius: 999))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .grokFloatingGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), shadowRadius: 8, shadowY: 2)
+                            .padding(.horizontal, 16)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .grokFloatingGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), shadowRadius: 8, shadowY: 2)
-                        .padding(.horizontal, 16)
                     }
+
+                    Spacer(minLength: 0)
+
+                    VStack(spacing: 10) {
+                        if !isPinnedToBottom {
+                            HStack {
+                                Spacer()
+                                scrollToBottomButton
+                            }
+                            .padding(.horizontal, 16)
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        }
+                        bottomFloatingComposerArea
+                    }
+                    .animation(.spring(duration: 0.22), value: isPinnedToBottom)
+                    .animation(.spring(duration: 0.22), value: unreadBelowCount)
                 }
             }
         }
@@ -528,7 +678,9 @@ struct ChatConversationView: View {
             unreadBelowCount = 0
             seenTextMessageIds = []
             suppressUnpinUntil = Date().addingTimeInterval(0.6)
+            refreshFeedSnapshot()
             await store.ensureThreadLoaded(threadId: threadId)
+            refreshFeedSnapshot()
             await store.markRead(for: target)
         }
         .onChange(of: selectedPhotoItems) { _, items in
@@ -539,6 +691,21 @@ struct ChatConversationView: View {
             if dictation.isRecording {
                 dictation.stop()
             }
+        }
+    }
+
+    private func scrollToBottomThrottled(_ scrollProxy: ScrollViewProxy, animated: Bool) {
+        let now = Date()
+        if !animated && now.timeIntervalSince(lastAutoScrollTime) < 0.12 {
+            return
+        }
+        lastAutoScrollTime = now
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) {
+                scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
+            }
+        } else {
+            scrollProxy.scrollTo("bottom-anchor", anchor: .bottom)
         }
     }
 
@@ -715,15 +882,6 @@ struct ChatConversationView: View {
         return !Calendar.current.isDate(prevDate, inSameDayAs: currDate)
     }
 
-    private func timestampDividerRow(epochMs: Double) -> some View {
-        Text(ChatTimestampFormatter.format(epochMs: epochMs))
-            .font(.system(size: 12, weight: .regular))
-            .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
-    }
-
     // MARK: - 空态提示
 
     private var emptyPlaceholder: some View {
@@ -774,314 +932,7 @@ struct ChatConversationView: View {
         }
     }
 
-    // MARK: - 消息行渲染（无描边 Grok 极净气泡 + 纯黑胶囊用户消息）
-
-    @ViewBuilder
-    private func messageRow(
-        _ message: WireMessage,
-        showSpeakerName: Bool,
-        showSpeakerAvatar: Bool,
-        maxBubbleWidth: CGFloat
-    ) -> some View {
-        if message.kind == "options", let card = message.card {
-            ApprovalCardView(threadId: threadId, message: message, card: card)
-                .frame(maxWidth: maxBubbleWidth, alignment: .leading)
-        } else if message.kind == "screen" {
-            screenSnapshotRow(message, maxBubbleWidth: maxBubbleWidth)
-        } else if message.kind == "activity",
-                  let tool = message.tool,
-                  let handoff = ActivityHelpers.resolveHandoff(message: message, tool: tool, bots: store.bots) {
-            HandoffActivityRowView(message: message, tool: tool, handoff: handoff)
-        } else {
-            let parsed = AttachmentMarkup.split(message.text ?? "")
-            let showRaw = rawMessageIds.contains(message.id)
-            let quoted = message.replyToId.flatMap { rid in messages.first(where: { $0.id == rid }) }
-            let speakerBot = message.from.flatMap { speaker in store.bots.first(where: { $0.id == speaker.botId }) }
-            let imagePaths = parsed.images.map(\.path) + (message.attachments?.filter { $0.kind == "image" }.map(\.path) ?? [])
-            let audioList = message.attachments?.filter { $0.kind == "audio" } ?? []
-            let fileNames = parsed.files.map(\.name) + (message.attachments?.filter { $0.kind == "file" }.compactMap(\.name) ?? [])
-
-            let isShortUserPill = message.isUser
-                && quoted == nil
-                && imagePaths.isEmpty
-                && audioList.isEmpty
-                && fileNames.isEmpty
-                && !parsed.displayText.contains("\n")
-                && parsed.displayText.count <= 18
-
-            VStack(alignment: message.isUser ? .trailing : .leading, spacing: 4) {
-                if showSpeakerName, let name = message.from?.name {
-                    Text(name)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                        .padding(.leading, 30)
-                        .padding(.top, 2)
-                }
-
-                HStack(alignment: .bottom, spacing: 8) {
-                    if message.isUser {
-                        Spacer(minLength: 40)
-                    } else if group != nil {
-                        if showSpeakerAvatar {
-                            if let speakerBot {
-                                BotMascotView(
-                                    bot: speakerBot,
-                                    localShapeId: store.localMascotShape(for: speakerBot.id),
-                                    size: 20
-                                )
-                                .padding(.bottom, 2)
-                            } else if let from = message.from {
-                                BotMascotView(name: from.name, colorName: from.color, size: 20)
-                                    .padding(.bottom, 2)
-                            } else {
-                                Color.clear.frame(width: 20, height: 1)
-                            }
-                        } else {
-                            Color.clear.frame(width: 20, height: 1)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let quoted {
-                            quoteBanner(quoted, insideUserBubble: message.isUser)
-                        }
-
-                        if !imagePaths.isEmpty {
-                            VStack(spacing: 6) {
-                                ForEach(imagePaths, id: \.self) { path in
-                                    Button {
-                                        previewImagePath = path
-                                    } label: {
-                                        AuthenticatedImageView(path: path, contentMode: .fill) {
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .fill(GrokTheme.raisedSurface(scheme))
-                                                .frame(height: 150)
-                                                .overlay(ProgressView())
-                                        }
-                                        .frame(maxWidth: 240, maxHeight: 220)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    }
-                                    .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.10, maxShift: 5, cornerRadius: 12))
-                                }
-                            }
-                        }
-
-                        if !audioList.isEmpty {
-                            ForEach(audioList) { note in
-                                Button {
-                                    Task { await store.playAttachmentAudio(path: note.path, messageId: message.id) }
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: store.speakingMessageId == message.id ? "stop.circle.fill" : "play.circle.fill")
-                                            .font(.system(size: 20))
-                                        Text(store.speakingMessageId == message.id ? "正在播放语音…" : "播放语音条")
-                                            .font(.system(size: 14, weight: .medium))
-                                        if let ms = note.durationMs {
-                                            Text("\(max(1, Int(ms / 1000)))s")
-                                                .font(.system(size: 12))
-                                                .opacity(0.7)
-                                        }
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(GrokTheme.accent.opacity(0.14))
-                                    .foregroundStyle(GrokTheme.accent)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.grokLiquid(cornerRadius: 999))
-                            }
-                        }
-
-                        if !fileNames.isEmpty {
-                            ForEach(fileNames, id: \.self) { fileName in
-                                HStack(spacing: 6) {
-                                    Image(systemName: "doc.fill")
-                                        .font(.system(size: 13))
-                                    Text(fileName)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(message.isUser ? Color.white.opacity(0.15) : GrokTheme.raisedSurface(scheme))
-                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            }
-                        }
-
-                        if !parsed.displayText.isEmpty {
-                            if showRaw {
-                                Text(parsed.displayText)
-                                    .font(.system(size: 13.5, design: .monospaced))
-                                    .foregroundStyle(message.isUser ? Color.white : GrokTheme.primaryInk(scheme))
-                                    .textSelection(.enabled)
-                            } else {
-                                MarkdownContentView(text: parsed.displayText, isUser: message.isUser)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, isShortUserPill ? 16 : 15)
-                    .padding(.vertical, isShortUserPill ? 10 : 11)
-                    .background(message.isUser ? GrokTheme.userBubble(scheme) : GrokTheme.cardSurface(scheme))
-                    .clipShape(
-                        RoundedRectangle(
-                            cornerRadius: isShortUserPill ? 22 : 20,
-                            style: .continuous
-                        )
-                    )
-                    .frame(maxWidth: maxBubbleWidth, alignment: message.isUser ? .trailing : .leading)
-                    .contextMenu {
-                        if !message.isLivePlaceholder && !message.isOptimistic {
-                            Button {
-                                replyToMessage = message
-                                composerFocused = true
-                            } label: {
-                                Label("回复", systemImage: "arrowshape.turn.up.left")
-                            }
-
-                            if !parsed.displayText.isEmpty {
-                                Button {
-                                    UIPasteboard.general.string = parsed.displayText
-                                    Haptics.light()
-                                } label: {
-                                    Label("复制全文", systemImage: "doc.on.doc")
-                                }
-                            }
-
-                            if !message.isUser && !parsed.displayText.isEmpty {
-                                Button {
-                                    Task {
-                                        await store.toggleSpeak(
-                                            messageId: message.id,
-                                            text: parsed.displayText,
-                                            botId: speakerBot?.id,
-                                            voiceId: speakerBot?.voice
-                                        )
-                                    }
-                                } label: {
-                                    Label(
-                                        store.speakingMessageId == message.id ? "停止朗读" : "朗读回复",
-                                        systemImage: store.speakingMessageId == message.id ? "stop.circle" : "speaker.wave.2"
-                                    )
-                                }
-
-                                Button {
-                                    if rawMessageIds.contains(message.id) {
-                                        rawMessageIds.remove(message.id)
-                                    } else {
-                                        rawMessageIds.insert(message.id)
-                                    }
-                                } label: {
-                                    Label(showRaw ? "恢复排版" : "查看原文", systemImage: "chevron.left.forwardslash.chevron.right")
-                                }
-                            }
-
-                            Menu("快捷表态") {
-                                ForEach(["👍", "👎", "❤️", "😂", "🎉", "👀"], id: \.self) { emoji in
-                                    Button(emoji) {
-                                        Task { await store.toggleReaction(threadId: threadId, messageId: message.id, emoji: emoji) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !message.isUser {
-                        Spacer(minLength: 10)
-                    }
-                }
-
-                if message.isUser && message.steered == true {
-                    Text("已中途插入")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
-                        .padding(.trailing, 6)
-                }
-
-                // 表情回应胶囊
-                if let reactions = message.reactions, !reactions.isEmpty {
-                    let grouped = Dictionary(grouping: reactions, by: \.emoji)
-                    HStack(spacing: 6) {
-                        ForEach(grouped.keys.sorted(), id: \.self) { emoji in
-                            Button {
-                                Task { await store.toggleReaction(threadId: threadId, messageId: message.id, emoji: emoji) }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text(emoji)
-                                    if let count = grouped[emoji]?.count, count > 1 {
-                                        Text("\(count)")
-                                            .font(.system(size: 11.5, weight: .medium))
-                                    }
-                                }
-                                .font(.system(size: 13))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(GrokTheme.raisedSurface(scheme))
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.grokLiquid(cornerRadius: 999))
-                        }
-                    }
-                    .padding(.leading, (!message.isUser && group != nil) ? 28 : 4)
-                }
-            }
-        }
-    }
-
-    /// 聊天流内联屏幕快照卡片（`kind == "screen"`）：支持内联 base64 与带鉴权快照拉取，轻点全屏双指缩放。
-    private func screenSnapshotRow(_ message: WireMessage, maxBubbleWidth: CGFloat) -> some View {
-        let inlineImg = message.png.flatMap { $0.isEmpty ? nil : store.decodeBase64Image($0) }
-        let remotePath = store.screenMessageImagePath(threadId: threadId, messageId: message.id)
-        return HStack(alignment: .bottom, spacing: 8) {
-            if group != nil {
-                Color.clear.frame(width: 20, height: 1)
-            }
-            Button {
-                if let inlineImg {
-                    previewInlineImage = inlineImg
-                } else {
-                    previewImagePath = remotePath
-                }
-            } label: {
-                ZStack(alignment: .topLeading) {
-                    Group {
-                        if let inlineImg {
-                            Image(uiImage: inlineImg)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        } else {
-                            AuthenticatedImageView(path: remotePath, contentMode: .fill) {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(GrokTheme.cardSurface(scheme))
-                                    .overlay(ProgressView())
-                            }
-                        }
-                    }
-                    .frame(width: min(maxBubbleWidth, 260), height: 162)
-                    .clipped()
-
-                    HStack(spacing: 4) {
-                        Image(systemName: "desktopcomputer")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("屏幕快照")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.58))
-                    .clipShape(Capsule())
-                    .padding(8)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .stroke(GrokTheme.hairline(scheme), lineWidth: 0.7)
-                )
-            }
-            .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.10, maxShift: 5, cornerRadius: 15))
-            Spacer(minLength: 10)
-        }
-    }
+    // MARK: - 失败消息补发气泡行
 
     private func failedSendBubbleRow(_ item: FailedSendItem, maxBubbleWidth: CGFloat) -> some View {
         VStack(alignment: .trailing, spacing: 5) {
@@ -1146,29 +997,6 @@ struct ChatConversationView: View {
             }
             .padding(.trailing, 4)
         }
-    }
-
-    private func quoteBanner(_ quoted: WireMessage, insideUserBubble: Bool) -> some View {
-        let sender = quoted.isUser ? "你" : (quoted.from?.name ?? bot?.name ?? "Bot")
-        let snippet = AttachmentMarkup.split(quoted.text ?? "").displayText
-        return HStack(spacing: 6) {
-            Capsule()
-                .fill(insideUserBubble ? Color.white.opacity(0.6) : GrokTheme.accent)
-                .frame(width: 2.5)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(sender)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(insideUserBubble ? Color.white.opacity(0.85) : GrokTheme.accent)
-                Text(snippet.isEmpty ? "（附件消息）" : snippet)
-                    .font(.system(size: 12))
-                    .foregroundStyle(insideUserBubble ? Color.white.opacity(0.75) : GrokTheme.secondaryInk(scheme))
-                    .lineLimit(2)
-            }
-        }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 8)
-        .background(insideUserBubble ? Color.white.opacity(0.12) : GrokTheme.raisedSurface(scheme).opacity(0.8))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     // MARK: - 一键回到底部液态毛玻璃悬浮钮
@@ -1612,6 +1440,354 @@ struct ChatConversationView: View {
                 )
             }
         }
+    }
+}
+
+/// 独立可跳过 Diff 的单条聊天消息视图（`Equatable` 隔离历史消息，滚屏与流式打字零重复重绘，图片与快照定高防跳）。
+private struct ChatMessageRowView: View, Equatable {
+    @Environment(\.colorScheme) private var scheme
+
+    let item: PrecomputedMessageItem
+    let threadId: String
+    let maxBubbleWidth: CGFloat
+    let showRaw: Bool
+    let isSpeaking: Bool
+    let inlineScreenImage: UIImage?
+    let remoteScreenPath: String
+
+    let onReply: (WireMessage) -> Void
+    let onPreviewImagePath: (String) -> Void
+    let onPreviewInlineImage: (UIImage) -> Void
+    let onToggleSpeak: (String, String, String?, String?) -> Void
+    let onPlayAudio: (String, String) -> Void
+    let onToggleRaw: (String) -> Void
+    let onToggleReaction: (String, String) -> Void
+
+    static func == (lhs: ChatMessageRowView, rhs: ChatMessageRowView) -> Bool {
+        lhs.item == rhs.item
+            && lhs.threadId == rhs.threadId
+            && abs(lhs.maxBubbleWidth - rhs.maxBubbleWidth) < 0.5
+            && lhs.showRaw == rhs.showRaw
+            && lhs.isSpeaking == rhs.isSpeaking
+            && lhs.inlineScreenImage === rhs.inlineScreenImage
+            && lhs.remoteScreenPath == rhs.remoteScreenPath
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if item.showTimeDivider, let dividerText = item.timeDividerText {
+                Text(dividerText)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+            }
+            contentView
+        }
+    }
+
+    @ViewBuilder
+    private var contentView: some View {
+        let message = item.message
+        if message.kind == "options", let card = message.card {
+            ApprovalCardView(threadId: threadId, message: message, card: card)
+                .frame(maxWidth: maxBubbleWidth, alignment: .leading)
+        } else if message.kind == "screen" {
+            screenSnapshotContent
+        } else if message.kind == "activity",
+                  let tool = message.tool,
+                  let handoff = item.handoff {
+            HandoffActivityRowView(message: message, tool: tool, handoff: handoff)
+        } else {
+            bubbleContent
+        }
+    }
+
+    private var bubbleContent: some View {
+        let message = item.message
+        return VStack(alignment: message.isUser ? .trailing : .leading, spacing: 4) {
+            if item.showSpeakerName, let name = message.from?.name {
+                Text(name)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                    .padding(.leading, 30)
+                    .padding(.top, 2)
+            }
+
+            HStack(alignment: .bottom, spacing: 8) {
+                if message.isUser {
+                    Spacer(minLength: 40)
+                } else if item.isGroup {
+                    if item.showSpeakerAvatar {
+                        if let speakerBot = item.speakerBot {
+                            BotMascotView(
+                                bot: speakerBot,
+                                localShapeId: item.speakerLocalShape,
+                                size: 20
+                            )
+                            .padding(.bottom, 2)
+                        } else if let from = message.from {
+                            BotMascotView(name: from.name, colorName: from.color, size: 20)
+                                .padding(.bottom, 2)
+                        } else {
+                            Color.clear.frame(width: 20, height: 1)
+                        }
+                    } else {
+                        Color.clear.frame(width: 20, height: 1)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    if let quotedSender = item.quotedSender {
+                        quoteBannerView(
+                            sender: quotedSender,
+                            snippet: item.quotedSnippet ?? "",
+                            insideUserBubble: message.isUser
+                        )
+                    }
+
+                    if !item.imagePaths.isEmpty {
+                        let imgWidth = min(maxBubbleWidth - 30, 220)
+                        VStack(spacing: 6) {
+                            ForEach(item.imagePaths, id: \.self) { path in
+                                Button {
+                                    onPreviewImagePath(path)
+                                } label: {
+                                    AuthenticatedImageView(path: path, contentMode: .fill) {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(GrokTheme.raisedSurface(scheme))
+                                            .overlay(ProgressView())
+                                    }
+                                    .frame(width: imgWidth, height: 165)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.10, maxShift: 5, cornerRadius: 12))
+                            }
+                        }
+                    }
+
+                    if !item.audioList.isEmpty {
+                        ForEach(item.audioList) { note in
+                            Button {
+                                onPlayAudio(note.path, message.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: isSpeaking ? "stop.circle.fill" : "play.circle.fill")
+                                        .font(.system(size: 20))
+                                    Text(isSpeaking ? "正在播放语音…" : "播放语音条")
+                                        .font(.system(size: 14, weight: .medium))
+                                    if let ms = note.durationMs {
+                                        Text("\(max(1, Int(ms / 1000)))s")
+                                            .font(.system(size: 12))
+                                            .opacity(0.7)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(GrokTheme.accent.opacity(0.14))
+                                .foregroundStyle(GrokTheme.accent)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.grokLiquid(cornerRadius: 999))
+                        }
+                    }
+
+                    if !item.fileNames.isEmpty {
+                        ForEach(item.fileNames, id: \.self) { fileName in
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.fill")
+                                    .font(.system(size: 13))
+                                Text(fileName)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(message.isUser ? Color.white.opacity(0.15) : GrokTheme.raisedSurface(scheme))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        }
+                    }
+
+                    if !item.displayText.isEmpty {
+                        if showRaw {
+                            Text(item.displayText)
+                                .font(.system(size: 13.5, design: .monospaced))
+                                .foregroundStyle(message.isUser ? Color.white : GrokTheme.primaryInk(scheme))
+                                .textSelection(.enabled)
+                        } else {
+                            MarkdownContentView(text: item.displayText, isUser: message.isUser)
+                                .equatable()
+                        }
+                    }
+                }
+                .padding(.horizontal, item.isShortUserPill ? 16 : 15)
+                .padding(.vertical, item.isShortUserPill ? 10 : 11)
+                .background(message.isUser ? GrokTheme.userBubble(scheme) : GrokTheme.cardSurface(scheme))
+                .clipShape(
+                    RoundedRectangle(
+                        cornerRadius: item.isShortUserPill ? 22 : 20,
+                        style: .continuous
+                    )
+                )
+                .frame(maxWidth: maxBubbleWidth, alignment: message.isUser ? .trailing : .leading)
+                .contextMenu {
+                    if !message.isLivePlaceholder && !message.isOptimistic {
+                        Button {
+                            onReply(message)
+                        } label: {
+                            Label("回复", systemImage: "arrowshape.turn.up.left")
+                        }
+
+                        if !item.displayText.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = item.displayText
+                                Haptics.light()
+                            } label: {
+                                Label("复制全文", systemImage: "doc.on.doc")
+                            }
+                        }
+
+                        if !message.isUser && !item.displayText.isEmpty {
+                            Button {
+                                onToggleSpeak(message.id, item.displayText, item.speakerBot?.id, item.speakerBot?.voice)
+                            } label: {
+                                Label(
+                                    isSpeaking ? "停止朗读" : "朗读回复",
+                                    systemImage: isSpeaking ? "stop.circle" : "speaker.wave.2"
+                                )
+                            }
+
+                            Button {
+                                onToggleRaw(message.id)
+                            } label: {
+                                Label(showRaw ? "恢复排版" : "查看原文", systemImage: "chevron.left.forwardslash.chevron.right")
+                            }
+                        }
+
+                        Menu("快捷表态") {
+                            ForEach(["👍", "👎", "❤️", "😂", "🎉", "👀"], id: \.self) { emoji in
+                                Button(emoji) {
+                                    onToggleReaction(message.id, emoji)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !message.isUser {
+                    Spacer(minLength: 10)
+                }
+            }
+
+            if message.isUser && message.steered == true {
+                Text("已中途插入")
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                    .padding(.trailing, 6)
+            }
+
+            if let reactions = message.reactions, !reactions.isEmpty {
+                let grouped = Dictionary(grouping: reactions, by: \.emoji)
+                HStack(spacing: 6) {
+                    ForEach(grouped.keys.sorted(), id: \.self) { emoji in
+                        Button {
+                            onToggleReaction(message.id, emoji)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(emoji)
+                                if let count = grouped[emoji]?.count, count > 1 {
+                                    Text("\(count)")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                            }
+                            .font(.system(size: 13))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(GrokTheme.raisedSurface(scheme))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
+                    }
+                }
+                .padding(.leading, (!message.isUser && item.isGroup) ? 28 : 4)
+            }
+        }
+    }
+
+    private var screenSnapshotContent: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if item.isGroup {
+                Color.clear.frame(width: 20, height: 1)
+            }
+            Button {
+                if let inlineScreenImage {
+                    onPreviewInlineImage(inlineScreenImage)
+                } else {
+                    onPreviewImagePath(remoteScreenPath)
+                }
+            } label: {
+                ZStack(alignment: .topLeading) {
+                    Group {
+                        if let inlineScreenImage {
+                            Image(uiImage: inlineScreenImage)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            AuthenticatedImageView(path: remoteScreenPath, contentMode: .fill) {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(GrokTheme.cardSurface(scheme))
+                                    .overlay(ProgressView())
+                            }
+                        }
+                    }
+                    .frame(width: min(maxBubbleWidth, 260), height: 162)
+                    .clipped()
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("屏幕快照")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.58))
+                    .clipShape(Capsule())
+                    .padding(8)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .stroke(GrokTheme.hairline(scheme), lineWidth: 0.7)
+                )
+            }
+            .buttonStyle(.grokLiquid(pressScale: 1.03, maxStretch: 0.10, maxShift: 5, cornerRadius: 15))
+            Spacer(minLength: 10)
+        }
+    }
+
+    private func quoteBannerView(sender: String, snippet: String, insideUserBubble: Bool) -> some View {
+        HStack(spacing: 6) {
+            Capsule()
+                .fill(insideUserBubble ? Color.white.opacity(0.6) : GrokTheme.accent)
+                .frame(width: 2.5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sender)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(insideUserBubble ? Color.white.opacity(0.85) : GrokTheme.accent)
+                Text(snippet.isEmpty ? "（附件消息）" : snippet)
+                    .font(.system(size: 12))
+                    .foregroundStyle(insideUserBubble ? Color.white.opacity(0.75) : GrokTheme.secondaryInk(scheme))
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.horizontal, 8)
+        .background(insideUserBubble ? Color.white.opacity(0.12) : GrokTheme.raisedSurface(scheme).opacity(0.8))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

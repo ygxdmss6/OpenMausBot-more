@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -103,6 +102,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import dev.openmausbot.android.core.models.WireAttachment
 import dev.openmausbot.android.core.models.WireBot
 import dev.openmausbot.android.core.models.WireGroup
 import dev.openmausbot.android.core.models.WireMessage
@@ -135,7 +135,21 @@ private sealed interface ChatRenderEntry {
     val id: String
     val at: Double
 
-    data class Message(val message: WireMessage) : ChatRenderEntry {
+    data class Message(
+        val message: WireMessage,
+        val showTimeDivider: Boolean,
+        val timeDividerText: String?,
+        val showSpeakerName: Boolean,
+        val showSpeakerAvatar: Boolean,
+        val speakerBot: WireBot?,
+        val quotedMessage: WireMessage?,
+        val displayText: String,
+        val imagePaths: List<String>,
+        val audioList: List<WireAttachment>,
+        val fileNames: List<String>,
+        val handoff: HandoffTarget?,
+        val isShortUserPill: Boolean,
+    ) : ChatRenderEntry {
         override val id: String get() = message.id
         override val at: Double get() = message.at
     }
@@ -300,9 +314,14 @@ fun ChatConversationScreen(
     }
 
     val shouldShowWorkingRow = concurrentWorkers.isNotEmpty() || isWorking || store.pendingThinkingThreads.contains(threadId)
+    val currentThreadRev = store.threadRevision(threadId)
 
-    val feed = remember(messages, store.bots, shouldShowWorkingRow) {
-        val entries = mutableListOf<ChatRenderEntry>()
+    val feed = remember(messages, botMap, group, shouldShowWorkingRow) {
+        val msgById = messages.associateBy { it.id }
+        val isGroupChat = group != null
+
+        // 中间列表：先完成活动归拢，再单次 O(N) 预计算所有显示属性（时间分隔、连发聚拢、引用查找、附件拆分）
+        val rawItems = ArrayList<Any>(messages.size)
         val runSteps = mutableListOf<WireMessage>()
         val runThinking = mutableListOf<String>()
         var runStartAt = 0.0
@@ -315,7 +334,7 @@ fun ChatConversationScreen(
             }
             val nonEmptyThinking = runThinking.filter { it.isNotEmpty() }
             if (visibleSteps.isNotEmpty() || nonEmptyThinking.isNotEmpty()) {
-                entries.add(
+                rawItems.add(
                     ChatRenderEntry.ActivityRun(
                         id = "run-$runAnchorId",
                         steps = runSteps.toList(),
@@ -332,9 +351,10 @@ fun ChatConversationScreen(
 
         for (msg in messages) {
             if (msg.kind == "activity" && msg.tool != null) {
-                if (ActivityHelpers.resolveHandoff(msg, msg.tool, store.bots) != null) {
+                val handoff = ActivityHelpers.resolveHandoff(msg, msg.tool, store.bots)
+                if (handoff != null) {
                     flushBufferedRun()
-                    entries.add(ChatRenderEntry.Message(msg))
+                    rawItems.add(msg to handoff)
                 } else {
                     if (runAnchorId.isEmpty()) {
                         runAnchorId = msg.id
@@ -353,20 +373,96 @@ fun ChatConversationScreen(
                 }
             } else {
                 flushBufferedRun()
-                entries.add(ChatRenderEntry.Message(msg))
+                rawItems.add(msg to null)
             }
         }
 
+        val tailSteps: List<WireMessage>
+        val tailThinking: List<String>
         if (shouldShowWorkingRow) {
-            ChatFeedSnapshot(
-                entries = entries,
-                tailSteps = runSteps.toList(),
-                tailThinking = runThinking.filter { it.isNotEmpty() },
-            )
+            tailSteps = runSteps.toList()
+            tailThinking = runThinking.filter { it.isNotEmpty() }
         } else {
             flushBufferedRun()
-            ChatFeedSnapshot(entries = entries, tailSteps = emptyList(), tailThinking = emptyList())
+            tailSteps = emptyList()
+            tailThinking = emptyList()
         }
+
+        fun rawAt(item: Any?): Double? = when (item) {
+            is ChatRenderEntry.ActivityRun -> item.at
+            is Pair<*, *> -> (item.first as? WireMessage)?.at
+            else -> null
+        }
+
+        fun rawMessage(item: Any?): WireMessage? = (item as? Pair<*, *>)?.first as? WireMessage
+
+        val entries = ArrayList<ChatRenderEntry>(rawItems.size)
+        for (index in rawItems.indices) {
+            val raw = rawItems[index]
+            if (raw is ChatRenderEntry.ActivityRun) {
+                entries.add(raw)
+                continue
+            }
+            @Suppress("UNCHECKED_CAST")
+            val pair = raw as Pair<WireMessage, HandoffTarget?>
+            val message = pair.first
+            val handoff = pair.second
+
+            val prevRaw = if (index > 0) rawItems[index - 1] else null
+            val nextRaw = if (index + 1 < rawItems.size) rawItems[index + 1] else null
+            val prevMsg = rawMessage(prevRaw)
+            val nextMsg = rawMessage(nextRaw)
+
+            val showTimeDivider = shouldShowTimestampDivider(rawAt(prevRaw), message)
+            val timeDividerText = if (showTimeDivider) formatChatTimestampDivider(message.at) else null
+
+            val isSamePrevSpeaker = !showTimeDivider &&
+                prevMsg != null && !prevMsg.isUser && prevMsg.kind == "text" &&
+                prevMsg.from?.botId == message.from?.botId
+
+            val nextShowsTime = nextMsg != null && shouldShowTimestampDivider(message.at, nextMsg)
+            val isSameNextSpeaker = !nextShowsTime &&
+                nextMsg != null && !nextMsg.isUser && nextMsg.kind == "text" &&
+                nextMsg.from?.botId == message.from?.botId
+
+            val showSpeakerName = isGroupChat && !message.isUser && message.kind == "text" && !isSamePrevSpeaker
+            val showSpeakerAvatar = isGroupChat && !message.isUser && message.kind == "text" && !isSameNextSpeaker
+            val speakerBot = message.from?.botId?.let { botMap[it] }
+            val quotedMsg = message.replyToId?.let { msgById[it] }
+
+            val parsed = AttachmentMarkup.split(message.text.orEmpty())
+            val imagePaths = parsed.images.map { it.path } + message.attachments.orEmpty().filter { it.kind == "image" }.map { it.path }
+            val audioList = message.attachments.orEmpty().filter { it.kind == "audio" }
+            val fileNames = parsed.files.map { it.name } + message.attachments.orEmpty().filter { it.kind == "file" }.mapNotNull { it.name }
+
+            val isShortUserPill = message.isUser &&
+                quotedMsg == null &&
+                imagePaths.isEmpty() &&
+                audioList.isEmpty() &&
+                fileNames.isEmpty() &&
+                !parsed.displayText.contains('\n') &&
+                parsed.displayText.length <= 18
+
+            entries.add(
+                ChatRenderEntry.Message(
+                    message = message,
+                    showTimeDivider = showTimeDivider,
+                    timeDividerText = timeDividerText,
+                    showSpeakerName = showSpeakerName,
+                    showSpeakerAvatar = showSpeakerAvatar,
+                    speakerBot = speakerBot,
+                    quotedMessage = quotedMsg,
+                    displayText = parsed.displayText,
+                    imagePaths = imagePaths,
+                    audioList = audioList,
+                    fileNames = fileNames,
+                    handoff = handoff,
+                    isShortUserPill = isShortUserPill,
+                )
+            )
+        }
+
+        ChatFeedSnapshot(entries = entries, tailSteps = tailSteps, tailThinking = tailThinking)
     }
 
     val pendingQueued = store.pendingQueuedByThread[threadId].orEmpty()
@@ -376,6 +472,8 @@ fun ChatConversationScreen(
     var unreadBelowCount by remember(threadId) { mutableIntStateOf(0) }
     var seenTextIds by remember(threadId) { mutableStateOf<Set<String>>(emptySet()) }
     var suppressUnpinUntilMs by remember(threadId) { mutableLongStateOf(System.currentTimeMillis() + 600L) }
+    // 加载更早消息前的像素级锚点（anchorEntryKey, scrollOffset），新消息前插完毕瞬间无闪烁锁回原位
+    var pendingPrependAnchor by remember(threadId) { mutableStateOf<Pair<String, Int>?>(null) }
 
     val isAtBottom by remember {
         derivedStateOf {
@@ -428,11 +526,27 @@ fun ChatConversationScreen(
         store.markRead(target)
     }
 
-    LaunchedEffect(feed.entries.size, shouldShowWorkingRow, failedSends.size, store.liveRevision) {
-        if (!isPinnedToBottom) return@LaunchedEffect
+    // 头部插入历史消息后，瞬间像素级锁回原阅读锚点，彻底消除「加载更早消息」瞬移
+    LaunchedEffect(feed.entries.size, pendingPrependAnchor) {
+        val anchor = pendingPrependAnchor ?: return@LaunchedEffect
+        val (anchorKey, savedOffset) = anchor
+        val entryIdx = feed.entries.indexOfFirst { it.id == anchorKey }
+        if (entryIdx >= 0) {
+            var headerSlots = 1 // header-spacer
+            if (!store.bannerError.isNullOrEmpty()) headerSlots += 1
+            if (store.hasMoreByThread[threadId] == true) headerSlots += 1
+            listState.scrollToItem(index = headerSlots + entryIdx, scrollOffset = savedOffset)
+            pendingPrependAnchor = null
+        }
+    }
+
+    // 仅监听当前会话修订号，且仅在贴底且未手动拖拽时才精准贴底（绝不抢拉或跨群干扰）
+    LaunchedEffect(feed.entries.size, shouldShowWorkingRow, failedSends.size, currentThreadRev) {
+        if (pendingPrependAnchor != null) return@LaunchedEffect
+        if (!isPinnedToBottom || listState.isScrollInProgress) return@LaunchedEffect
         val total = listState.layoutInfo.totalItemsCount
         if (total > 0) {
-            listState.scrollToItem(total - 1)
+            listState.scrollToItem(index = total - 1, scrollOffset = Int.MAX_VALUE)
         }
     }
 
@@ -535,7 +649,7 @@ fun ChatConversationScreen(
             }
 
             if (store.hasMoreByThread[threadId] == true) {
-                item(key = "load-more") {
+                item(key = "load-more", contentType = "load_more") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -551,7 +665,20 @@ fun ChatConversationScreen(
                                 fontWeight = FontWeight.Medium,
                                 color = c.tertiaryInk,
                                 modifier = Modifier
-                                    .grokLiquidInteractive(freeDrag = false) { scope.launch { store.loadOlderMessages(threadId) } }
+                                    .grokLiquidInteractive(freeDrag = false) {
+                                        val firstEntryVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                            val k = info.key as? String
+                                            k != null && k != "header-spacer" && k != "chat-error-banner" && k != "load-more" && k != "empty-chat"
+                                        }
+                                        val anchorKey = (firstEntryVisible?.key as? String) ?: feed.entries.firstOrNull()?.id
+                                        val anchorOffset = if (firstEntryVisible != null) (-firstEntryVisible.offset).coerceAtLeast(0) else 0
+                                        scope.launch {
+                                            val added = store.loadOlderMessages(threadId)
+                                            if (added > 0 && anchorKey != null) {
+                                                pendingPrependAnchor = anchorKey to anchorOffset
+                                            }
+                                        }
+                                    }
                                     .clip(CircleShape)
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                             )
@@ -561,12 +688,21 @@ fun ChatConversationScreen(
             }
 
             if (feed.entries.isEmpty() && !shouldShowWorkingRow) {
-                item(key = "empty-chat") {
+                item(key = "empty-chat", contentType = "empty") {
                     EmptyChatPlaceholder(group = group, bot = bot, groupMembers = groupMembers, store = store)
                 }
             }
 
-            itemsIndexed(feed.entries, key = { _, e -> e.id }) { index, entry ->
+            items(
+                items = feed.entries,
+                key = { it.id },
+                contentType = { entry ->
+                    when (entry) {
+                        is ChatRenderEntry.ActivityRun -> "activity_run"
+                        is ChatRenderEntry.Message -> "msg_${entry.message.kind}_${entry.message.isUser}"
+                    }
+                },
+            ) { entry ->
                 when (entry) {
                     is ChatRenderEntry.ActivityRun -> {
                         CollapsedActivityRunCard(
@@ -577,29 +713,10 @@ fun ChatConversationScreen(
                     }
 
                     is ChatRenderEntry.Message -> {
-                        val message = entry.message
-                        val prevEntry = if (index > 0) feed.entries[index - 1] else null
-                        val nextEntry = if (index + 1 < feed.entries.size) feed.entries[index + 1] else null
-                        val prevMsg = (prevEntry as? ChatRenderEntry.Message)?.message
-                        val nextMsg = (nextEntry as? ChatRenderEntry.Message)?.message
-                        val showTimeDivider = shouldShowTimestampDivider(prevEntry?.at, message)
-
-                        val isSamePrevSpeaker = !showTimeDivider &&
-                            prevMsg != null && !prevMsg.isUser && prevMsg.kind == "text" &&
-                            prevMsg.from?.botId == message.from?.botId
-
-                        val nextShowsTime = nextMsg != null && shouldShowTimestampDivider(message.at, nextMsg)
-                        val isSameNextSpeaker = !nextShowsTime &&
-                            nextMsg != null && !nextMsg.isUser && nextMsg.kind == "text" &&
-                            nextMsg.from?.botId == message.from?.botId
-
-                        val showSpeakerName = group != null && !message.isUser && message.kind == "text" && !isSamePrevSpeaker
-                        val showSpeakerAvatar = group != null && !message.isUser && message.kind == "text" && !isSameNextSpeaker
-
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            if (showTimeDivider) {
+                            if (entry.showTimeDivider && !entry.timeDividerText.isNullOrEmpty()) {
                                 Text(
-                                    text = formatChatTimestampDivider(message.at),
+                                    text = entry.timeDividerText,
                                     fontSize = 12.sp,
                                     color = c.tertiaryInk,
                                     textAlign = TextAlign.Center,
@@ -612,14 +729,11 @@ fun ChatConversationScreen(
                             ChatMessageRow(
                                 store = store,
                                 threadId = threadId,
-                                message = message,
-                                allMessages = messages,
-                                group = group,
-                                bot = bot,
-                                botMap = botMap,
-                                showSpeakerName = showSpeakerName,
-                                showSpeakerAvatar = showSpeakerAvatar,
-                                showRaw = rawMessageIds.contains(message.id),
+                                item = entry,
+                                isGroup = group != null,
+                                fallbackBotName = bot?.name ?: "Bot",
+                                showRaw = rawMessageIds.contains(entry.message.id),
+                                isSpeaking = store.speakingMessageId == entry.message.id,
                                 maxBubbleWidth = maxBubbleWidth,
                                 onReply = { replyToMessage = it },
                                 onPreviewImage = { previewImagePath = it },
@@ -1376,14 +1490,11 @@ private fun TopFloatingChatHeader(
 private fun ChatMessageRow(
     store: AppStore,
     threadId: String,
-    message: WireMessage,
-    allMessages: List<WireMessage>,
-    group: WireGroup?,
-    bot: WireBot?,
-    botMap: Map<String, WireBot>,
-    showSpeakerName: Boolean,
-    showSpeakerAvatar: Boolean,
+    item: ChatRenderEntry.Message,
+    isGroup: Boolean,
+    fallbackBotName: String,
     showRaw: Boolean,
+    isSpeaking: Boolean,
     maxBubbleWidth: Dp,
     onReply: (WireMessage) -> Unit,
     onPreviewImage: (String) -> Unit,
@@ -1394,6 +1505,7 @@ private fun ChatMessageRow(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val message = item.message
 
     if (message.kind == "options" && message.card != null) {
         ApprovalCard(
@@ -1406,14 +1518,19 @@ private fun ChatMessageRow(
     }
     if (message.kind == "screen" && (message.hasImage == true || !message.png.isNullOrEmpty())) {
         val rawPng = message.png
-        var inlineBmp by remember(message.id, rawPng) { mutableStateOf<Bitmap?>(null) }
+        var inlineBmp by remember(message.id, rawPng) {
+            mutableStateOf(if (!rawPng.isNullOrEmpty()) store.cachedBase64Bitmap(message.id) else null)
+        }
         LaunchedEffect(message.id, rawPng) {
-            inlineBmp = if (!rawPng.isNullOrEmpty()) store.decodeBase64Bitmap(rawPng) else null
+            if (inlineBmp == null && !rawPng.isNullOrEmpty()) {
+                inlineBmp = store.loadOrDecodeBase64Bitmap(message.id, rawPng)
+            }
         }
         val remotePath = remember(threadId, message.id) {
             store.screenMessageImagePath(threadId, message.id)
         }
-        val leadingPad = if (group != null) 28.dp else 0.dp
+        val leadingPad = if (isGroup) 28.dp else 0.dp
+        val cardWidth = minOf(maxBubbleWidth, 260.dp)
 
         Column(
             modifier = Modifier
@@ -1424,7 +1541,8 @@ private fun ChatMessageRow(
         ) {
             Box(
                 modifier = Modifier
-                    .widthIn(max = minOf(maxBubbleWidth, 290.dp))
+                    .width(cardWidth)
+                    .height(162.dp)
                     .grokLiquidInteractive(freeDrag = false, pressScale = 1.035f, maxStretch = 0.16f, maxShiftDp = 5f) {
                         val bmp = inlineBmp
                         if (bmp != null) {
@@ -1443,23 +1561,18 @@ private fun ChatMessageRow(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "屏幕快照",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 210.dp),
+                        modifier = Modifier.fillMaxSize(),
                     )
                 } else if (rawPng.isNullOrEmpty()) {
                     AuthenticatedImage(
                         store = store,
                         path = remotePath,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 210.dp),
+                        modifier = Modifier.fillMaxSize(),
                         placeholder = {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(150.dp)
+                                    .fillMaxSize()
                                     .background(c.raisedSurface),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1470,8 +1583,7 @@ private fun ChatMessageRow(
                 } else {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp)
+                            .fillMaxSize()
                             .background(c.raisedSurface),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1508,37 +1620,20 @@ private fun ChatMessageRow(
     }
     val activityTool = message.tool
     if (message.kind == "activity" && activityTool != null) {
-        val handoff = ActivityHelpers.resolveHandoff(message, activityTool, store.bots)
+        val handoff = item.handoff
         if (handoff != null) {
             HandoffActivityRow(store = store, tool = activityTool, handoff = handoff)
         }
         return
     }
 
-    val parsed = remember(message.text) { AttachmentMarkup.split(message.text.orEmpty()) }
-    val quoted = remember(message.replyToId, allMessages) {
-        message.replyToId?.let { rid -> allMessages.firstOrNull { it.id == rid } }
-    }
-    val speakerBot = remember(message.from?.botId, botMap) {
-        message.from?.botId?.let { botMap[it] }
-    }
-    val imagePaths = remember(parsed.images, message.attachments) {
-        parsed.images.map { it.path } + message.attachments.orEmpty().filter { it.kind == "image" }.map { it.path }
-    }
-    val audioList = remember(message.attachments) {
-        message.attachments.orEmpty().filter { it.kind == "audio" }
-    }
-    val fileNames = remember(parsed.files, message.attachments) {
-        parsed.files.map { it.name } + message.attachments.orEmpty().filter { it.kind == "file" }.mapNotNull { it.name }
-    }
-
-    val isShortUserPill = message.isUser &&
-        quoted == null &&
-        imagePaths.isEmpty() &&
-        audioList.isEmpty() &&
-        fileNames.isEmpty() &&
-        !parsed.displayText.contains('\n') &&
-        parsed.displayText.length <= 18
+    val displayText = item.displayText
+    val quoted = item.quotedMessage
+    val speakerBot = item.speakerBot
+    val imagePaths = item.imagePaths
+    val audioList = item.audioList
+    val fileNames = item.fileNames
+    val isShortUserPill = item.isShortUserPill
 
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1547,7 +1642,7 @@ private fun ChatMessageRow(
         horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (showSpeakerName && !message.from?.name.isNullOrEmpty()) {
+        if (item.showSpeakerName && !message.from?.name.isNullOrEmpty()) {
             Text(
                 text = message.from!!.name,
                 fontSize = 12.5.sp,
@@ -1561,8 +1656,8 @@ private fun ChatMessageRow(
             horizontalArrangement = if (message.isUser) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Bottom,
         ) {
-            if (!message.isUser && group != null) {
-                if (showSpeakerAvatar) {
+            if (!message.isUser && isGroup) {
+                if (item.showSpeakerAvatar) {
                     Box(modifier = Modifier.padding(bottom = 2.dp)) {
                         if (speakerBot != null) {
                             BotMascotAvatar(bot = speakerBot, store = store, size = 20.dp)
@@ -1601,10 +1696,11 @@ private fun ChatMessageRow(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (quoted != null) {
-                        QuoteBanner(quoted, insideUserBubble = message.isUser, fallbackBotName = bot?.name ?: "Bot")
+                        QuoteBanner(quoted, insideUserBubble = message.isUser, fallbackBotName = fallbackBotName)
                     }
 
                     if (imagePaths.isNotEmpty()) {
+                        val imgW = minOf(maxBubbleWidth - 30.dp, 220.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             for (imgPath in imagePaths) {
                                 AuthenticatedImage(
@@ -1612,8 +1708,8 @@ private fun ChatMessageRow(
                                     path = imgPath,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .widthIn(max = 240.dp)
-                                        .heightIn(min = 120.dp, max = 220.dp)
+                                        .width(imgW)
+                                        .height(165.dp)
                                         .grokLiquidInteractive(freeDrag = false, pressScale = 1.035f, maxStretch = 0.14f, maxShiftDp = 5f) {
                                             onPreviewImage(imgPath)
                                         }
@@ -1621,7 +1717,7 @@ private fun ChatMessageRow(
                                     placeholder = {
                                         Box(
                                             modifier = Modifier
-                                                .size(200.dp, 140.dp)
+                                                .fillMaxSize()
                                                 .background(c.raisedSurface),
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -1635,7 +1731,6 @@ private fun ChatMessageRow(
 
                     if (audioList.isNotEmpty()) {
                         for (note in audioList) {
-                            val playing = store.speakingMessageId == message.id
                             Row(
                                 modifier = Modifier
                                     .grokLiquidInteractive(freeDrag = false) {
@@ -1648,13 +1743,13 @@ private fun ChatMessageRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (playing) Icons.Rounded.StopCircle else Icons.Rounded.PlayCircle,
+                                    imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.Rounded.PlayCircle,
                                     contentDescription = null,
                                     tint = c.accent,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Text(
-                                    text = if (playing) "正在播放语音…" else "播放语音条",
+                                    text = if (isSpeaking) "正在播放语音…" else "播放语音条",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = c.accent,
@@ -1698,16 +1793,16 @@ private fun ChatMessageRow(
                         }
                     }
 
-                    if (parsed.displayText.isNotEmpty()) {
+                    if (displayText.isNotEmpty()) {
                         if (showRaw) {
                             Text(
-                                text = parsed.displayText,
+                                text = displayText,
                                 fontSize = 13.5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = if (message.isUser) Color.White else c.primaryInk,
                             )
                         } else {
-                            MarkdownContent(text = parsed.displayText, isUser = message.isUser)
+                            MarkdownContent(text = displayText, isUser = message.isUser)
                         }
                     }
                 }
@@ -1721,23 +1816,22 @@ private fun ChatMessageRow(
                             onReply(message)
                         },
                     )
-                    if (parsed.displayText.isNotEmpty()) {
+                    if (displayText.isNotEmpty()) {
                         DropdownMenuItem(
                             text = { Text("复制全文") },
                             onClick = {
                                 showMenu = false
-                                clipboard.setText(AnnotatedString(parsed.displayText))
+                                clipboard.setText(AnnotatedString(displayText))
                             },
                         )
                     }
-                    if (!message.isUser && parsed.displayText.isNotEmpty()) {
-                        val isSpeaking = store.speakingMessageId == message.id
+                    if (!message.isUser && displayText.isNotEmpty()) {
                         DropdownMenuItem(
                             text = { Text(if (isSpeaking) "停止朗读" else "朗读回复") },
                             onClick = {
                                 showMenu = false
                                 scope.launch {
-                                    store.toggleSpeak(message.id, parsed.displayText, speakerBot?.id, speakerBot?.voice)
+                                    store.toggleSpeak(message.id, displayText, speakerBot?.id, speakerBot?.voice)
                                 }
                             },
                         )
@@ -1784,7 +1878,7 @@ private fun ChatMessageRow(
         if (!reactions.isNullOrEmpty()) {
             val grouped = remember(reactions) { reactions.groupBy { it.emoji } }
             Row(
-                modifier = Modifier.padding(start = if (!message.isUser && group != null) 28.dp else 4.dp),
+                modifier = Modifier.padding(start = if (!message.isUser && isGroup) 28.dp else 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (emoji in grouped.keys.sorted()) {
@@ -2124,6 +2218,12 @@ private fun EmptyChatPlaceholder(
     }
 }
 
+private val CHAT_TIME_FMT = ThreadLocal.withInitial { SimpleDateFormat("ah:mm", Locale.CHINA) }
+private val CHAT_MONTH_DAY_FMT = ThreadLocal.withInitial { SimpleDateFormat("M月d日 ah:mm", Locale.CHINA) }
+private val CHAT_FULL_YEAR_FMT = ThreadLocal.withInitial { SimpleDateFormat("yyyy年M月d日 ah:mm", Locale.CHINA) }
+private val CHAT_CALENDAR_A = ThreadLocal.withInitial { Calendar.getInstance() }
+private val CHAT_CALENDAR_B = ThreadLocal.withInitial { Calendar.getInstance() }
+
 private fun shouldShowTimestampDivider(prevAt: Double?, current: WireMessage): Boolean {
     if (current.at <= 0.0) return false
     if (current.kind != "text" && current.kind != "options" && current.kind != "screen") return false
@@ -2131,23 +2231,23 @@ private fun shouldShowTimestampDivider(prevAt: Double?, current: WireMessage): B
     val prevSec = if (prevAt > 10_000_000_000.0) prevAt / 1000.0 else prevAt
     val currSec = if (current.at > 10_000_000_000.0) current.at / 1000.0 else current.at
     if (currSec - prevSec >= 300.0) return true
-    val c1 = Calendar.getInstance().apply { timeInMillis = (prevSec * 1000).toLong() }
-    val c2 = Calendar.getInstance().apply { timeInMillis = (currSec * 1000).toLong() }
+    val c1 = CHAT_CALENDAR_A.get()!!.apply { timeInMillis = (prevSec * 1000.0).toLong() }
+    val c2 = CHAT_CALENDAR_B.get()!!.apply { timeInMillis = (currSec * 1000.0).toLong() }
     return c1.get(Calendar.YEAR) != c2.get(Calendar.YEAR) || c1.get(Calendar.DAY_OF_YEAR) != c2.get(Calendar.DAY_OF_YEAR)
 }
 
 private fun formatChatTimestampDivider(epochMs: Double): String {
     val millis = if (epochMs > 10_000_000_000.0) epochMs.toLong() else (epochMs * 1000.0).toLong()
     val date = Date(millis)
-    val now = Calendar.getInstance()
-    val target = Calendar.getInstance().apply { time = date }
+    val now = CHAT_CALENDAR_A.get()!!.apply { timeInMillis = System.currentTimeMillis() }
+    val target = CHAT_CALENDAR_B.get()!!.apply { timeInMillis = millis }
     val sameYear = now.get(Calendar.YEAR) == target.get(Calendar.YEAR)
     val dayDiff = now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR)
-    val timeStr = SimpleDateFormat("ah:mm", Locale.CHINA).format(date)
+    val timeStr = CHAT_TIME_FMT.get()!!.format(date)
     return when {
         sameYear && dayDiff == 0 -> "今天 $timeStr"
         sameYear && dayDiff == 1 -> "昨天 $timeStr"
-        sameYear -> SimpleDateFormat("M月d日 ah:mm", Locale.CHINA).format(date)
-        else -> SimpleDateFormat("yyyy年M月d日 ah:mm", Locale.CHINA).format(date)
+        sameYear -> CHAT_MONTH_DAY_FMT.get()!!.format(date)
+        else -> CHAT_FULL_YEAR_FMT.get()!!.format(date)
     }
 }

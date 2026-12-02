@@ -192,7 +192,7 @@ struct ApprovalCardView: View {
 
 // MARK: - 跨 Bot 协作解析与系统噪音活动过滤器（对齐桌面端 activity-runs.ts）
 
-struct HandoffTarget {
+struct HandoffTarget: Equatable {
     let verb: String
     let bot: WireBot?
     let name: String

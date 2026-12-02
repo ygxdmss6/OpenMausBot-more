@@ -227,13 +227,20 @@ struct GrokLiquidPressStyle: ButtonStyle {
                             .allowsHitTesting(false)
                     }
                 }
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { viewSize = proxy.size }
-                            .onChange(of: proxy.size) { _, newSize in viewSize = newSize }
+                .background {
+                    // 仅在真正按压时测量尺寸，静置与高速滑屏时零 GeometryReader 开销、零二次布局重排
+                    if pressed {
+                        GeometryReader { proxy in
+                            Color.clear
+                                .onAppear {
+                                    if viewSize != proxy.size { viewSize = proxy.size }
+                                }
+                                .onChange(of: proxy.size) { _, newSize in
+                                    if viewSize != newSize { viewSize = newSize }
+                                }
+                        }
                     }
-                )
+                }
                 .projectionEffect(ProjectionTransform(transform))
                 .animation(
                     pressed

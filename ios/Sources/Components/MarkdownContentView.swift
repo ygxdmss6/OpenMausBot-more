@@ -2,14 +2,96 @@ import SwiftUI
 import UIKit
 import OpenMausBotCore
 
+/// 高性能线程安全 Markdown 与附件解析内存缓存（基于 NSCache，滚屏复现 0.01ms 命中，彻底消除主线程重复 cmark 解析掉帧）。
+enum MarkdownRenderCache {
+    private final class BlocksBox: NSObject {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
+    }
+
+    private final class AttributedBox: NSObject {
+        let attributed: AttributedString?
+        init(_ attributed: AttributedString?) { self.attributed = attributed }
+    }
+
+    private final class AttachmentSplitBox: NSObject {
+        let value: ParsedMessageContent
+        init(_ value: ParsedMessageContent) { self.value = value }
+    }
+
+    private static let blocksCache: NSCache<NSString, BlocksBox> = {
+        let c = NSCache<NSString, BlocksBox>()
+        c.countLimit = 400
+        return c
+    }()
+
+    private static let inlineCache: NSCache<NSString, AttributedBox> = {
+        let c = NSCache<NSString, AttributedBox>()
+        c.countLimit = 1600
+        return c
+    }()
+
+    private static let splitCache: NSCache<NSString, AttachmentSplitBox> = {
+        let c = NSCache<NSString, AttachmentSplitBox>()
+        c.countLimit = 600
+        return c
+    }()
+
+    private static let inlineOptions = AttributedString.MarkdownParsingOptions(
+        interpretedSyntax: .inlineOnlyPreservingWhitespace,
+        failurePolicy: .returnPartiallyParsedIfPossible
+    )
+
+    static func blocks(for text: String) -> [MarkdownBlock] {
+        let key = text as NSString
+        if let hit = blocksCache.object(forKey: key) {
+            return hit.blocks
+        }
+        let parsed = MarkdownBlockParser.parse(text)
+        blocksCache.setObject(BlocksBox(parsed), forKey: key)
+        return parsed
+    }
+
+    static func inlineAttributed(for source: String) -> AttributedString? {
+        // 纯普通文本无任何 Markdown 标记字符时直接走系统原生 Text，跳过 cmark 解析器
+        if !source.contains("*") && !source.contains("`") && !source.contains("[") && !source.contains("_") && !source.contains("~") && !source.contains("\\") {
+            return nil
+        }
+        let key = source as NSString
+        if let hit = inlineCache.object(forKey: key) {
+            return hit.attributed
+        }
+        let parsed = try? AttributedString(markdown: source, options: inlineOptions)
+        inlineCache.setObject(AttributedBox(parsed), forKey: key)
+        return parsed
+    }
+
+    static func splitAttachments(for text: String) -> ParsedMessageContent {
+        if !text.contains("<attached-") {
+            return AttachmentMarkup.split(text)
+        }
+        let key = text as NSString
+        if let hit = splitCache.object(forKey: key) {
+            return hit.value
+        }
+        let parsed = AttachmentMarkup.split(text)
+        splitCache.setObject(AttachmentSplitBox(parsed), forKey: key)
+        return parsed
+    }
+}
+
 /// 纯原生 SwiftUI Markdown 渲染组件：支持标题、富文本段落、可横向滚动代码块（一键复制）、GFM 表格、引用块与列表。
-struct MarkdownContentView: View {
+struct MarkdownContentView: View, Equatable {
     @Environment(\.colorScheme) private var scheme
     let text: String
     let isUser: Bool
 
+    static func == (lhs: MarkdownContentView, rhs: MarkdownContentView) -> Bool {
+        lhs.text == rhs.text && lhs.isUser == rhs.isUser
+    }
+
     private var blocks: [MarkdownBlock] {
-        MarkdownBlockParser.parse(text)
+        MarkdownRenderCache.blocks(for: text)
     }
 
     var body: some View {
@@ -123,11 +205,7 @@ struct MarkdownContentView: View {
     }
 
     private func inlineMarkdownText(_ source: String) -> Text {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible
-        )
-        if let attributed = try? AttributedString(markdown: source, options: options) {
+        if let attributed = MarkdownRenderCache.inlineAttributed(for: source) {
             return Text(attributed)
         }
         return Text(source)

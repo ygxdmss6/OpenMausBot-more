@@ -57,7 +57,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-/** 自动带 Bearer 鉴权的原生异步图片视图。 */
+/** 自动带 Bearer 鉴权的原生异步图片视图（优先同步命中内存 LRU 缓存，滚屏零闪屏、零高度跳动）。 */
 @Composable
 fun AuthenticatedImage(
     store: AppStore,
@@ -66,9 +66,11 @@ fun AuthenticatedImage(
     contentScale: ContentScale = ContentScale.Crop,
     placeholder: @Composable () -> Unit = {},
 ) {
-    var bitmap by remember(path) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(path) { mutableStateOf(store.cachedBitmap(path)) }
     LaunchedEffect(path) {
-        bitmap = store.loadBitmap(path)
+        if (bitmap == null) {
+            bitmap = store.loadBitmap(path)
+        }
     }
     val bmp = bitmap
     if (bmp != null) {

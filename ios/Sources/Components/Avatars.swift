@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import OpenMausBotCore
 
-/// 自动带 Bearer 鉴权的原生异步图片视图。
+/// 自动带 Bearer 鉴权的原生异步图片视图（优先同步命中内存缓存，滚屏零闪屏、零高度跳变）。
 struct AuthenticatedImageView<Placeholder: View>: View {
     @Environment(AppStore.self) private var store
     let path: String
@@ -12,9 +12,10 @@ struct AuthenticatedImageView<Placeholder: View>: View {
     @State private var uiImage: UIImage?
 
     var body: some View {
+        let resolved = uiImage ?? store.cachedImage(for: path)
         Group {
-            if let uiImage {
-                Image(uiImage: uiImage)
+            if let resolved {
+                Image(uiImage: resolved)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
             } else {
@@ -22,6 +23,10 @@ struct AuthenticatedImageView<Placeholder: View>: View {
             }
         }
         .task(id: path) {
+            if let hit = store.cachedImage(for: path) {
+                if uiImage == nil { uiImage = hit }
+                return
+            }
             uiImage = await store.loadImage(path: path)
         }
     }

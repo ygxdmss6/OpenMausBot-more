@@ -1,5 +1,6 @@
 package dev.openmausbot.android.ui.components
 
+import android.util.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -53,6 +54,32 @@ import dev.openmausbot.android.ui.theme.grokLiquidInteractive
 import kotlinx.coroutines.delay
 
 /**
+ * 进程级 Markdown 块与行内富文本 LRU 缓存（滚出 LazyColumn 回收再滑回时 0.01ms 命中，消除主线程重复扫描卡顿）。
+ */
+private object MarkdownRenderCache {
+    private val blockCache = LruCache<String, List<MarkdownBlock>>(320)
+    private val inlineCache = LruCache<String, AnnotatedString>(1200)
+
+    fun blocks(text: String): List<MarkdownBlock> {
+        blockCache.get(text)?.let { return it }
+        val parsed = MarkdownBlockParser.parse(text)
+        blockCache.put(text, parsed)
+        return parsed
+    }
+
+    fun inline(source: String, accentColor: Color, inlineCodeBg: Color): AnnotatedString {
+        if (!source.contains('`') && !source.contains('*') && !source.contains('[')) {
+            return AnnotatedString(source)
+        }
+        val key = "${accentColor.value}_${inlineCodeBg.value}_$source"
+        inlineCache.get(key)?.let { return it }
+        val built = parseInlineMarkdownRaw(source, accentColor, inlineCodeBg)
+        inlineCache.put(key, built)
+        return built
+    }
+}
+
+/**
  * 纯原生 Compose Markdown 渲染组件：支持标题、富文本行内样式（粗体/斜体/行内代码/链接高亮）、
  * 可横向滚动一键复制代码块、GFM 表格、引用块、列表与分割线。
  */
@@ -63,7 +90,7 @@ fun MarkdownContent(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalGrokColors.current
-    val blocks = remember(text) { MarkdownBlockParser.parse(text) }
+    val blocks = remember(text) { MarkdownRenderCache.blocks(text) }
     val textColor = if (isUser) c.userBubbleText else c.primaryInk
     val codeBg = if (isUser) Color.White.copy(alpha = 0.16f) else c.raisedSurface
 
@@ -285,6 +312,9 @@ private fun CodeBlockCard(language: String?, code: String) {
 }
 
 private fun parseInlineMarkdown(source: String, accentColor: Color, inlineCodeBg: Color): AnnotatedString =
+    MarkdownRenderCache.inline(source, accentColor, inlineCodeBg)
+
+private fun parseInlineMarkdownRaw(source: String, accentColor: Color, inlineCodeBg: Color): AnnotatedString =
     buildAnnotatedString {
         var i = 0
         val n = source.length

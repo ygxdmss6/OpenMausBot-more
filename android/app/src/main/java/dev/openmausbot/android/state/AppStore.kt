@@ -156,6 +156,17 @@ class AppStore(context: Context) {
         private set
     var liveRevision by mutableIntStateOf(0)
         private set
+    /** 按会话 threadId 精准隔离的流式修订号，彻底避免后台其他群发言触发当前聊天页高频重组。 */
+    var liveRevisionByThread by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+
+    fun threadRevision(threadId: String): Int = liveRevisionByThread[threadId] ?: 0
+
+    private fun bumpThreadRevision(threadId: String) {
+        if (threadId.isEmpty()) return
+        val next = (liveRevisionByThread[threadId] ?: 0) + 1
+        liveRevisionByThread = liveRevisionByThread + (threadId to next)
+    }
 
     // MARK: - 关联应用（Connectors / MCP）
     var connectorCatalog by mutableStateOf<List<ToolkitCard>>(emptyList())
@@ -180,10 +191,12 @@ class AppStore(context: Context) {
     private val liveEngine = ConcurrentLiveReplyEngine()
     private var sseJob: Job? = null
     private var liveFlushJob: Job? = null
+    private val pendingLiveFlushThreads = HashSet<String>()
     private var sseCursor: String? = null
     private var mediaPlayer: MediaPlayer? = null
 
-    private val imageCache = LruCache<String, Bitmap>(120)
+    private val imageCache = LruCache<String, Bitmap>(160)
+    private val inlineBase64BitmapCache = LruCache<String, Bitmap>(48)
     private val inFlightImages = HashMap<String, Deferred<Bitmap?>>()
 
     val activeProfile: ServerProfile?
@@ -519,6 +532,9 @@ class AppStore(context: Context) {
                 if (!frame.resumed) {
                     liveEngine.markStreamGap()
                     liveRevision++
+                    if (liveRevisionByThread.isNotEmpty()) {
+                        liveRevisionByThread = liveRevisionByThread.mapValues { (_, v) -> v + 1 }
+                    }
                     runCatching { refreshSnapshot() }
                 }
             }
@@ -530,11 +546,11 @@ class AppStore(context: Context) {
                 }
                 liveEngine.noteSavedMessage(frame.threadId, frame.message)
                 appendOrReplaceMessage(frame.threadId, frame.message)
-                liveRevision++
+                bumpThreadRevision(frame.threadId)
             }
             is ServerFrame.MessagePatch -> {
                 appendOrReplaceMessage(frame.threadId, frame.message)
-                liveRevision++
+                bumpThreadRevision(frame.threadId)
             }
             is ServerFrame.Bot -> {
                 val updated = frame.bot
@@ -578,12 +594,12 @@ class AppStore(context: Context) {
                 liveEngine.apply(event)
                 if (event.type == "content.delta") {
                     pendingThinkingThreads = pendingThinkingThreads - event.threadId
-                    scheduleLiveFlush()
+                    scheduleLiveFlush(event.threadId)
                 } else {
                     if (event.type == "turn.completed" || event.type == "runtime.error" || event.type == "session.exited") {
                         pendingThinkingThreads = pendingThinkingThreads - event.threadId
                     }
-                    liveRevision++
+                    bumpThreadRevision(event.threadId)
                 }
             }
             is ServerFrame.Screen -> {
@@ -599,22 +615,28 @@ class AppStore(context: Context) {
         }
     }
 
-    private fun scheduleLiveFlush() {
+    private fun scheduleLiveFlush(threadId: String) {
+        if (threadId.isNotEmpty()) {
+            pendingLiveFlushThreads.add(threadId)
+        }
         if (liveFlushJob?.isActive == true) return
         liveFlushJob = scope.launch {
-            delay(50L)
+            delay(65L)
             liveFlushJob = null
-            liveRevision++
+            if (pendingLiveFlushThreads.isNotEmpty()) {
+                val updated = liveRevisionByThread.toMutableMap()
+                for (tid in pendingLiveFlushThreads) {
+                    updated[tid] = (updated[tid] ?: 0) + 1
+                }
+                pendingLiveFlushThreads.clear()
+                liveRevisionByThread = updated
+            }
         }
     }
 
     // MARK: - 聊天读写与防断流同步
 
     fun displayedMessages(target: ChatTarget): List<WireMessage> {
-        // 读取 liveRevision 确保 Compose 订阅流式更新
-        val rev = liveRevision
-        if (rev < 0) return emptyList()
-
         val threadId: String
         val resolver: (String?) -> MessageSpeaker?
         when (target) {
@@ -633,33 +655,40 @@ class AppStore(context: Context) {
                 }
             }
         }
+        // 仅订阅当前会话修订号，其他群流式输出零触发当前聊天重组
+        val rev = liveRevisionByThread[threadId] ?: 0
+        if (rev < 0) return emptyList()
         val saved = messagesByThread[threadId].orEmpty()
         val live = liveEngine.liveMessages(threadId, saved, resolver)
-        return saved + live
+        return if (live.isEmpty()) saved else (saved + live)
     }
 
     suspend fun ensureThreadLoaded(threadId: String) {
         val client = apiClient ?: return
         runCatching { client.fetchThreadMessages(threadId, limit = 40) }.getOrNull()?.let { page ->
             mergeTranscript(threadId, page.messages, page.hasMore)
-            liveRevision++
         }
     }
 
-    suspend fun loadOlderMessages(threadId: String) {
-        val client = apiClient ?: return
-        if (hasMoreByThread[threadId] != true || loadingOlderThreads.contains(threadId)) return
-        val oldestId = messagesByThread[threadId]?.firstOrNull()?.id ?: return
+    suspend fun loadOlderMessages(threadId: String): Int {
+        val client = apiClient ?: return 0
+        if (hasMoreByThread[threadId] != true || loadingOlderThreads.contains(threadId)) return 0
+        val oldestId = messagesByThread[threadId]?.firstOrNull()?.id ?: return 0
         loadingOlderThreads = loadingOlderThreads + threadId
-        try {
+        return try {
             val page = client.fetchThreadMessages(threadId, before = oldestId, limit = 40)
             val existing = messagesByThread[threadId].orEmpty()
             val existingIds = existing.mapTo(HashSet()) { it.id }
             val prepended = page.messages.filterNot { existingIds.contains(it.id) }
-            messagesByThread = messagesByThread + (threadId to (prepended + existing))
+            if (prepended.isNotEmpty()) {
+                messagesByThread = messagesByThread + (threadId to (prepended + existing))
+                bumpThreadRevision(threadId)
+            }
             hasMoreByThread = hasMoreByThread + (threadId to (page.hasMore == true))
+            prepended.size
         } catch (e: Throwable) {
             bannerError = e.localizedMessage
+            0
         } finally {
             loadingOlderThreads = loadingOlderThreads - threadId
         }
@@ -931,7 +960,7 @@ class AppStore(context: Context) {
                 receipt.messages?.forEach { appendOrReplaceMessage(targetThread, it) }
                 val consumed = (receipt.queueIds ?: listOf(queueId)).toSet()
                 removePendingQueued(targetThread, consumed)
-                liveRevision++
+                bumpThreadRevision(targetThread)
             } else {
                 val reasonHint = when {
                     receipt.blockedBy == "images" -> "含图片消息无法中途插入，将在本轮结束后自动发送"
@@ -1006,7 +1035,7 @@ class AppStore(context: Context) {
                 val arrived = page.messages.any { !it.isUser && it.kind == "text" && it.at >= sentAfterMs - 1000.0 }
                 if (arrived) {
                     pendingThinkingThreads = pendingThinkingThreads - threadId
-                    liveRevision++
+                    bumpThreadRevision(threadId)
                     return@launch
                 }
             }
@@ -1021,14 +1050,14 @@ class AppStore(context: Context) {
                     val bot = bots.firstOrNull { it.id == target.botId } ?: return
                     pendingThinkingThreads = pendingThinkingThreads - bot.threadId
                     liveEngine.stop(bot.threadId)
-                    liveRevision++
+                    bumpThreadRevision(bot.threadId)
                     client.interruptBot(bot.id, bot.threadId)
                 }
                 is ChatTarget.Group -> {
                     val group = groups.firstOrNull { it.id == target.groupId } ?: return
                     pendingThinkingThreads = pendingThinkingThreads - group.threadId
                     liveEngine.stop(group.threadId)
-                    liveRevision++
+                    bumpThreadRevision(group.threadId)
                     client.interruptGroup(group.id, group.threadId)
                 }
             }
@@ -1407,6 +1436,17 @@ class AppStore(context: Context) {
     fun latestScreenMessage(threadId: String): WireMessage? =
         messagesByThread[threadId]?.lastOrNull { it.kind == "screen" && (it.hasImage == true || !it.png.isNullOrEmpty()) }
 
+    fun cachedBase64Bitmap(cacheKey: String): Bitmap? = inlineBase64BitmapCache.get(cacheKey)
+
+    suspend fun loadOrDecodeBase64Bitmap(cacheKey: String, raw: String): Bitmap? {
+        inlineBase64BitmapCache.get(cacheKey)?.let { return it }
+        val decoded = decodeBase64Bitmap(raw)
+        if (decoded != null) {
+            inlineBase64BitmapCache.put(cacheKey, decoded)
+        }
+        return decoded
+    }
+
     suspend fun decodeBase64Bitmap(raw: String): Bitmap? = withContext(Dispatchers.Default) {
         val pure = if (raw.startsWith("data:") && raw.contains(",")) {
             raw.substringAfter(",")
@@ -1421,8 +1461,11 @@ class AppStore(context: Context) {
 
     // MARK: - 带鉴权图片缓存与语音播放
 
+    fun cachedBitmap(path: String): Bitmap? = imageCache.get(path)
+
     fun clearImageCache() {
         imageCache.evictAll()
+        inlineBase64BitmapCache.evictAll()
     }
 
     suspend fun loadBitmap(path: String): Bitmap? {
@@ -1592,7 +1635,10 @@ class AppStore(context: Context) {
             incoming
         }
         val merged = if (stillInFlightOptimistic.isNotEmpty()) baseMerged + stillInFlightOptimistic else baseMerged
-        messagesByThread = messagesByThread + (threadId to merged)
+        if (merged != existing) {
+            messagesByThread = messagesByThread + (threadId to merged)
+            bumpThreadRevision(threadId)
+        }
         if (hasMore != null && existing.isEmpty()) {
             hasMoreByThread = hasMoreByThread + (threadId to hasMore)
         } else if (hasMore != null && !hasMoreByThread.containsKey(threadId)) {
@@ -1604,6 +1650,7 @@ class AppStore(context: Context) {
         val list = messagesByThread[threadId].orEmpty().toMutableList()
         val idIdx = list.indexOfFirst { it.id == message.id }
         if (idIdx >= 0) {
+            if (list[idIdx] == message) return
             list[idIdx] = message
         } else {
             val sendId = message.sendId
@@ -1617,11 +1664,16 @@ class AppStore(context: Context) {
             }
         }
         messagesByThread = messagesByThread + (threadId to list)
+        bumpThreadRevision(threadId)
     }
 
     private fun removeMessage(threadId: String, id: String) {
         val cur = messagesByThread[threadId] ?: return
-        messagesByThread = messagesByThread + (threadId to cur.filterNot { it.id == id })
+        val next = cur.filterNot { it.id == id }
+        if (next.size != cur.size) {
+            messagesByThread = messagesByThread + (threadId to next)
+            bumpThreadRevision(threadId)
+        }
     }
 
     companion object {

@@ -127,6 +127,17 @@ final class AppStore {
     var hasMoreByThread: [String: Bool] = [:]
     var loadingOlderThreads: Set<String> = []
     var liveRevision: Int = 0
+    /// 按会话 threadId 精准隔离的流式修订号，避免后台其他群发言拖累当前聊天页高频重绘。
+    var liveRevisionByThread: [String: Int] = [:]
+
+    func threadRevision(for threadId: String) -> Int {
+        liveRevisionByThread[threadId] ?? 0
+    }
+
+    private func bumpThreadRevision(_ threadId: String) {
+        guard !threadId.isEmpty else { return }
+        liveRevisionByThread[threadId, default: 0] += 1
+    }
 
     var availableInstances: [WireInstance] {
         let ready = instances.filter(\.isAvailable)
@@ -158,8 +169,10 @@ final class AppStore {
     private let liveEngine = ConcurrentLiveReplyEngine()
     private var sseTask: Task<Void, Never>?
     private var liveFlushTask: Task<Void, Never>?
+    private var pendingLiveFlushThreads: Set<String> = []
     private var sseCursor: String?
     private var imageCache = NSCache<NSString, UIImage>()
+    private var inlineBase64ImageCache = NSCache<NSString, UIImage>()
     private var inFlightImages: [String: Task<UIImage?, Never>] = [:]
     private var audioPlayer: AVAudioPlayer?
 
@@ -173,7 +186,8 @@ final class AppStore {
     }
 
     init() {
-        imageCache.countLimit = 120
+        imageCache.countLimit = 160
+        inlineBase64ImageCache.countLimit = 48
         loadPersistedProfiles()
         if let savedAppearance = UserDefaults.standard.string(forKey: appearanceKey),
            let parsed = AppAppearance(rawValue: savedAppearance) {
@@ -471,13 +485,21 @@ final class AppStore {
         await connect(profile: profile, token: token)
     }
 
-    private func scheduleLiveFlush() {
+    private func scheduleLiveFlush(for threadId: String) {
+        if !threadId.isEmpty {
+            pendingLiveFlushThreads.insert(threadId)
+        }
         guard liveFlushTask == nil else { return }
         liveFlushTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 50_000_000) // 50ms 合并节流，120Hz 顺滑不掉帧
+            try? await Task.sleep(nanoseconds: 65_000_000) // 65ms 按会话合并节流，120Hz 顺滑不掉帧
             await MainActor.run {
-                self?.liveFlushTask = nil
-                self?.liveRevision += 1
+                guard let self else { return }
+                self.liveFlushTask = nil
+                let dirty = self.pendingLiveFlushThreads
+                self.pendingLiveFlushThreads.removeAll()
+                for tid in dirty {
+                    self.liveRevisionByThread[tid, default: 0] += 1
+                }
             }
         }
     }
@@ -583,6 +605,7 @@ final class AppStore {
 
     func clearImageCache() {
         imageCache.removeAllObjects()
+        inlineBase64ImageCache.removeAllObjects()
     }
 
     // MARK: - 连接与 SSE 实时同步
@@ -705,6 +728,9 @@ final class AppStore {
             if !resumed {
                 liveEngine.markStreamGap()
                 liveRevision += 1
+                for tid in liveRevisionByThread.keys {
+                    liveRevisionByThread[tid, default: 0] += 1
+                }
                 try? await refreshSnapshot()
             }
 
@@ -716,10 +742,11 @@ final class AppStore {
             }
             liveEngine.noteSavedMessage(threadId: threadId, message: message)
             appendOrReplaceMessage(threadId: threadId, message: message)
-            liveRevision += 1
+            bumpThreadRevision(threadId)
 
         case .messagePatch(let threadId, let message):
             appendOrReplaceMessage(threadId: threadId, message: message)
+            bumpThreadRevision(threadId)
 
         case .bot(let updated):
             if updated.hidden == true {
@@ -766,12 +793,12 @@ final class AppStore {
             liveEngine.apply(event)
             if event.type == "content.delta" {
                 pendingThinkingThreads.remove(event.threadId)
-                scheduleLiveFlush()
+                scheduleLiveFlush(for: event.threadId)
             } else {
                 if event.type == "turn.completed" || event.type == "runtime.error" || event.type == "session.exited" {
                     pendingThinkingThreads.remove(event.threadId)
                 }
-                liveRevision += 1
+                bumpThreadRevision(event.threadId)
             }
 
         case .screen(let botId, _, let surface, let png, _):
@@ -787,7 +814,6 @@ final class AppStore {
     // MARK: - 聊天读写、并发流式视图与分页
 
     func displayedMessages(for target: ChatTarget) -> [WireMessage] {
-        _ = liveRevision
         let threadId: String
         let speakerResolver: (String?) -> MessageSpeaker?
         switch target {
@@ -805,9 +831,11 @@ final class AppStore {
                 return MessageSpeaker(botId: member.id, name: member.name, color: member.color.rawValue)
             }
         }
+        // 仅订阅当前会话的修订号，避免后台其他群流式输出拖慢当前聊天滚动
+        _ = liveRevisionByThread[threadId]
         let saved = messagesByThread[threadId] ?? []
         let live = liveEngine.liveMessages(for: threadId, transcript: saved, speakerResolver: speakerResolver)
-        return saved + live
+        return live.isEmpty ? saved : (saved + live)
     }
 
     func ensureThreadLoaded(threadId: String) async {
@@ -834,7 +862,7 @@ final class AppStore {
                     let arrived = page.messages.contains { !$0.isUser && $0.kind == "text" && $0.at >= sentAfterMs - 1000 }
                     if arrived {
                         self.pendingThinkingThreads.remove(threadId)
-                        self.liveRevision += 1
+                        self.bumpThreadRevision(threadId)
                         return
                     }
                 }
@@ -842,12 +870,13 @@ final class AppStore {
         }
     }
 
-    func loadOlderMessages(threadId: String) async {
+    @discardableResult
+    func loadOlderMessages(threadId: String) async -> Int {
         guard let client = apiClient,
               hasMoreByThread[threadId] == true,
               !loadingOlderThreads.contains(threadId),
               let oldestId = messagesByThread[threadId]?.first?.id else {
-            return
+            return 0
         }
         loadingOlderThreads.insert(threadId)
         defer { loadingOlderThreads.remove(threadId) }
@@ -856,10 +885,15 @@ final class AppStore {
             let existing = messagesByThread[threadId] ?? []
             let existingIds = Set(existing.map(\.id))
             let prepended = page.messages.filter { !existingIds.contains($0.id) }
-            messagesByThread[threadId] = prepended + existing
+            if !prepended.isEmpty {
+                messagesByThread[threadId] = prepended + existing
+                bumpThreadRevision(threadId)
+            }
             hasMoreByThread[threadId] = page.hasMore ?? false
+            return prepended.count
         } catch {
             bannerError = error.localizedDescription
+            return 0
         }
     }
 
@@ -1141,7 +1175,7 @@ final class AppStore {
                 }
                 let consumed = Set(receipt.queueIds ?? [queueId])
                 removePendingQueued(threadId: targetThread, queueIds: consumed)
-                liveRevision += 1
+                bumpThreadRevision(targetThread)
                 if !quiet { Haptics.success() }
             } else {
                 let reasonHint: String? = {
@@ -1225,13 +1259,13 @@ final class AppStore {
                 guard let bot = bots.first(where: { $0.id == botId }) else { return }
                 pendingThinkingThreads.remove(bot.threadId)
                 liveEngine.stop(threadId: bot.threadId)
-                liveRevision += 1
+                bumpThreadRevision(bot.threadId)
                 try await client.interruptBot(botId: botId, threadId: bot.threadId)
             case .group(let groupId):
                 guard let group = groups.first(where: { $0.id == groupId }) else { return }
                 pendingThinkingThreads.remove(group.threadId)
                 liveEngine.stop(threadId: group.threadId)
-                liveRevision += 1
+                bumpThreadRevision(group.threadId)
                 try await client.interruptGroup(groupId: groupId, threadId: group.threadId)
             }
         } catch {
@@ -1501,6 +1535,16 @@ final class AppStore {
         messagesByThread[threadId]?.last(where: { $0.kind == "screen" && ($0.hasImage == true || !($0.png?.isEmpty ?? true)) })
     }
 
+    func cachedOrDecodeBase64Image(cacheKey: String, raw: String) -> UIImage? {
+        let key = cacheKey as NSString
+        if let hit = inlineBase64ImageCache.object(forKey: key) {
+            return hit
+        }
+        guard let img = decodeBase64Image(raw) else { return nil }
+        inlineBase64ImageCache.setObject(img, forKey: key)
+        return img
+    }
+
     func decodeBase64Image(_ raw: String) -> UIImage? {
         let pure: String
         if let comma = raw.firstIndex(of: ","), raw.hasPrefix("data:") {
@@ -1513,6 +1557,10 @@ final class AppStore {
     }
 
     // MARK: - 带鉴权图片缓存与语音朗读
+
+    func cachedImage(for path: String) -> UIImage? {
+        imageCache.object(forKey: path as NSString)
+    }
 
     func loadImage(path: String) async -> UIImage? {
         if let cached = imageCache.object(forKey: path as NSString) {
@@ -1680,12 +1728,16 @@ final class AppStore {
         if !stillInFlightOptimistic.isEmpty {
             merged.append(contentsOf: stillInFlightOptimistic)
         }
-        messagesByThread[threadId] = merged
+        if merged != existing {
+            messagesByThread[threadId] = merged
+            bumpThreadRevision(threadId)
+        }
     }
 
     private func appendOrReplaceMessage(threadId: String, message: WireMessage) {
         var list = messagesByThread[threadId] ?? []
         if let idx = list.firstIndex(where: { $0.id == message.id }) {
+            if list[idx] == message { return }
             list[idx] = message
         } else if let sendId = message.sendId,
                   let optIdx = list.firstIndex(where: { $0.id == "optimistic-\(sendId)" || ($0.isOptimistic && $0.sendId == sendId) }) {
@@ -1694,10 +1746,17 @@ final class AppStore {
             list.append(message)
         }
         messagesByThread[threadId] = list
+        bumpThreadRevision(threadId)
     }
 
     private func removeMessage(threadId: String, id: String) {
-        messagesByThread[threadId]?.removeAll { $0.id == id }
+        guard var list = messagesByThread[threadId] else { return }
+        let oldCount = list.count
+        list.removeAll { $0.id == id }
+        if list.count != oldCount {
+            messagesByThread[threadId] = list
+            bumpThreadRevision(threadId)
+        }
     }
 
     // MARK: - 本地服务器配置持久化
