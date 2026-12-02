@@ -61,6 +61,7 @@ struct ChatConversationView: View {
     @State private var uploadingImage = false
     @State private var showingRoomSettings = false
     @State private var showingBotModel = false
+    @State private var showingBotComputer = false
     @State private var previewImagePath: String?
     @State private var rawMessageIds: Set<String> = []
     @State private var dictation = SpeechDictationController()
@@ -73,6 +74,10 @@ struct ChatConversationView: View {
 
     private var pendingQueued: [PendingQueuedMessage] {
         store.pendingQueuedByThread[threadId] ?? []
+    }
+
+    private var failedSends: [FailedSendItem] {
+        store.failedSendsByThread[threadId] ?? []
     }
 
     private var savedTextMessageIds: [String] {
@@ -321,6 +326,13 @@ struct ChatConversationView: View {
                                 .id("live-working-box")
                             }
 
+                            if !failedSends.isEmpty {
+                                ForEach(failedSends) { failed in
+                                    failedSendBubbleRow(failed, maxBubbleWidth: maxBubbleWidth)
+                                        .id("failed-\(failed.id)")
+                                }
+                            }
+
                             Color.clear
                                 .frame(height: 10)
                                 .background(
@@ -438,8 +450,34 @@ struct ChatConversationView: View {
                     }
                 }
 
-                // 顶部悬浮液态毛玻璃三件套（无系统 NavBar 边框，消息流从背后柔和渐隐穿过）
-                topFloatingHeaderBar
+                // 顶部悬浮液态毛玻璃三件套 + 聊天页内轻盈错误横幅（绝不静默吞错）
+                VStack(spacing: 6) {
+                    topFloatingHeaderBar
+                    if let err = store.bannerError, !err.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                .lineLimit(2)
+                            Spacer()
+                            Button {
+                                store.bannerError = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .grokFloatingGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), shadowRadius: 8, shadowY: 2)
+                        .padding(.horizontal, 16)
+                    }
+                }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -452,6 +490,13 @@ struct ChatConversationView: View {
         .sheet(isPresented: $showingBotModel) {
             if let bot {
                 BotModelSheet(botId: bot.id)
+            }
+        }
+        .sheet(isPresented: $showingBotComputer) {
+            if let bot {
+                BotComputerSheet(botId: bot.id, initialTab: .screen)
+            } else {
+                BotComputerSheet(botId: groupMembers.first?.id, initialTab: .fleet)
             }
         }
         .fullScreenCover(
@@ -488,14 +533,15 @@ struct ChatConversationView: View {
 
     private var topFloatingHeaderBar: some View {
         ZStack {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 backFloatingButton
                 Spacer()
+                computerFloatingButton
                 trailingFloatingButton
             }
 
             centerHeaderCapsule
-                .padding(.horizontal, otherUnreadCount > 0 ? 92 : 64)
+                .padding(.horizontal, max(otherUnreadCount > 0 ? 92 : 56, 98))
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
@@ -616,6 +662,21 @@ struct ChatConversationView: View {
         .buttonStyle(.plain)
     }
 
+    private var computerFloatingButton: some View {
+        Button {
+            Haptics.light()
+            showingBotComputer = true
+        } label: {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(GrokTheme.primaryInk(scheme))
+                .frame(width: 40, height: 40)
+                .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(group != nil ? "云电脑与工作位置总览" : "Bot 屏幕与工作位置")
+    }
+
     private var trailingFloatingButton: some View {
         Button {
             Haptics.light()
@@ -626,9 +687,9 @@ struct ChatConversationView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 17.5, weight: .semibold))
+                .font(.system(size: 16.5, weight: .semibold))
                 .foregroundStyle(GrokTheme.primaryInk(scheme))
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 40)
                 .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
         }
         .buttonStyle(.plain)
@@ -956,6 +1017,73 @@ struct ChatConversationView: View {
                     .padding(.leading, (!message.isUser && group != nil) ? 28 : 4)
                 }
             }
+        }
+    }
+
+    private func failedSendBubbleRow(_ item: FailedSendItem, maxBubbleWidth: CGFloat) -> some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            HStack(alignment: .center, spacing: 8) {
+                Spacer(minLength: 32)
+                Button {
+                    Haptics.light()
+                    Task { await store.retryFailedSend(threadId: item.threadId, sendId: item.sendId) }
+                } label: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重新发送")
+
+                Text(item.text.isEmpty ? "（附件消息）" : item.text)
+                    .font(.system(size: 15.5))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 10)
+                    .background(GrokTheme.userBubble(scheme).opacity(0.75))
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(Color.red.opacity(0.55), lineWidth: 1)
+                    )
+                    .frame(maxWidth: maxBubbleWidth, alignment: .trailing)
+            }
+
+            HStack(spacing: 10) {
+                Text("未送达：\(item.errorMessage)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.red.opacity(0.9))
+                    .lineLimit(2)
+                Button("重发") {
+                    Haptics.light()
+                    Task { await store.retryFailedSend(threadId: item.threadId, sendId: item.sendId) }
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(GrokTheme.accent)
+                .buttonStyle(.plain)
+
+                Button("编辑") {
+                    if !item.text.isEmpty {
+                        draftText = draftText.isEmpty ? item.text : "\(item.text)\n\(draftText)"
+                    }
+                    if !item.attachments.isEmpty {
+                        pendingAttachments.append(contentsOf: item.attachments)
+                    }
+                    composerFocused = true
+                    store.dismissFailedSend(threadId: item.threadId, sendId: item.sendId)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                .buttonStyle(.plain)
+
+                Button("删除") {
+                    store.dismissFailedSend(threadId: item.threadId, sendId: item.sendId)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                .buttonStyle(.plain)
+            }
+            .padding(.trailing, 4)
         }
     }
 

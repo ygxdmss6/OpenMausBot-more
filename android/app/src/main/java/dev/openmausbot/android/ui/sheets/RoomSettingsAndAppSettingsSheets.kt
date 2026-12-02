@@ -26,8 +26,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -72,6 +74,7 @@ fun RoomSettingsSheet(
     groupId: String,
     onDismiss: () -> Unit,
     onOpenBotModel: (String) -> Unit,
+    onOpenBotComputer: (String) -> Unit,
 ) {
     val c = LocalGrokColors.current
     val context = LocalContext.current
@@ -253,7 +256,7 @@ fun RoomSettingsSheet(
                 }
             }
 
-            // 成员列表（点成员直接切换模型，右侧支持 Hold 暂停）
+            // 成员列表（点成员直接切换模型，右侧支持云电脑位置管理与 Hold 暂停）
             Text("群成员（${members.size} 位，点成员可换模型）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.secondaryInk)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (m in members) {
@@ -266,14 +269,37 @@ fun RoomSettingsSheet(
                             .clickable { onOpenBotModel(m.id) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         BotMascotAvatar(bot = m, store = store, size = 34.dp, working = m.isWorking)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(m.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                            Text(m.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(store.displayModelBadge(m), fontSize = 12.sp, color = c.secondaryInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Icon(Icons.Rounded.Tune, contentDescription = "切换模型", tint = c.tertiaryInk, modifier = Modifier.size(18.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(c.raisedSurface)
+                                .clickable { onOpenBotComputer(m.id) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DesktopWindows,
+                                contentDescription = "屏幕与云电脑",
+                                tint = c.secondaryInk,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = store.computerPlaceShortLabel(m),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.secondaryInk,
+                                maxLines = 1,
+                            )
+                        }
+                        Icon(Icons.Rounded.Tune, contentDescription = "切换模型", tint = c.tertiaryInk, modifier = Modifier.size(17.dp))
                         Text(
                             text = if (held) "恢复" else "暂停",
                             fontSize = 12.sp,
@@ -283,7 +309,7 @@ fun RoomSettingsSheet(
                                 .clip(CircleShape)
                                 .background(if (held) c.accent.copy(alpha = 0.14f) else c.raisedSurface)
                                 .clickable { scope.launch { store.setGroupHold(group.id, m.id, !held) } }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -328,12 +354,13 @@ fun RoomSettingsSheet(
     }
 }
 
-/** 全局设置页：外观主题、局域网高速直连线路管理、实时 RTT、一键全员提速、缓存与退出登录。 */
+/** 全局设置页：外观主题、云电脑与工作位置总览、局域网高速直连线路管理、实时 RTT、一键全员提速、缓存与退出登录。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppSettingsSheet(
     store: AppStore,
     onDismiss: () -> Unit,
+    onOpenBotComputer: (String?, ComputerSheetTab) -> Unit,
 ) {
     val c = LocalGrokColors.current
     val scope = rememberCoroutineScope()
@@ -409,6 +436,47 @@ fun AppSettingsSheet(
                 store.activeEndpointUrl?.let { url ->
                     Text("当前线路：$url", fontSize = 12.5.sp, color = c.secondaryInk)
                 }
+            }
+
+            // 云电脑与 Bot 工作位置总览入口
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.cardSurface)
+                    .clickable { onOpenBotComputer(store.heroBot?.id, ComputerSheetTab.FLEET) }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DesktopWindows,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("云电脑与 Bot 工作位置", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                    Text(
+                        text = "实时查看屏幕、切换这台 Mac / 云端桌面 / 私有桌面与休眠省费（共 ${store.bots.size} 位 Bot）",
+                        fontSize = 12.sp,
+                        color = c.secondaryInk,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = c.tertiaryInk,
+                    modifier = Modifier.size(20.dp),
+                )
             }
 
             // 局域网高速直连线路管理

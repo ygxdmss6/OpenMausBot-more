@@ -84,6 +84,11 @@ data class WireBot(
     val hidden: Boolean? = null,
     val section: String? = null,
     val voice: String? = null,
+    val computer: String? = null,
+    val cloudBackend: String? = null,
+    val browser: Boolean? = null,
+    val approvalMode: String? = null,
+    val autoStartVps: Boolean? = null,
     val modelSelection: ModelSelection? = null,
     val tasks: List<WireTask>? = null,
     val messages: List<WireMessage>? = null,
@@ -650,3 +655,184 @@ sealed interface ServerFrame {
         }
     }
 }
+
+// MARK: - Bot 屏幕、工作位置与云电脑管理模型
+
+@Serializable
+data class ServerComputerBoxConfig(
+    val configured: Boolean? = null,
+    val included: Boolean? = null,
+)
+
+@Serializable
+data class ServerComputerVpsConfig(
+    val configured: Boolean? = null,
+    val sshAlias: String? = null,
+)
+
+@Serializable
+data class ServerComputerLocalVmConfig(
+    val mode: String? = null,
+    val maxInstances: Int? = null,
+)
+
+@Serializable
+data class ServerComputerFeaturesConfig(
+    val browser: Boolean? = null,
+)
+
+@Serializable
+data class ServerComputerConfig(
+    val computerName: String? = null,
+    val box: ServerComputerBoxConfig? = null,
+    val vps: ServerComputerVpsConfig? = null,
+    val localVm: ServerComputerLocalVmConfig? = null,
+    val features: ServerComputerFeaturesConfig? = null,
+)
+
+@Serializable
+data class BotComputerBoxInfo(
+    val boxId: String? = null,
+    val state: String? = null,
+    val name: String? = null,
+)
+
+@Serializable
+data class BotTeamComputerInfo(
+    val id: String,
+    val name: String,
+)
+
+@Serializable
+data class BotComputerStatus(
+    val surface: String? = null,
+    val backend: String? = null,
+    val configured: Boolean? = null,
+    val ready: Boolean? = null,
+    val container: String? = null,
+    val imageMatches: Boolean? = null,
+    val managed: Boolean? = null,
+    val problem: String? = null,
+    val state: String? = null,
+    val box: BotComputerBoxInfo? = null,
+    val teamComputer: BotTeamComputerInfo? = null,
+)
+
+@Serializable
+data class BotComputerControlSnapshot(
+    val held: Boolean? = null,
+    val helpReason: String? = null,
+    val heldSinceMs: Double? = null,
+    val owned: Boolean? = null,
+    val acquired: Boolean? = null,
+    val released: Boolean? = null,
+)
+
+@Serializable
+data class LocalVmStatus(
+    val mode: String? = null,
+    val container: String? = null,
+    val ready: Boolean? = null,
+    val desktopReady: Boolean? = null,
+    val resumable: Boolean? = null,
+    val image: Boolean? = null,
+    val create_supported: Boolean? = null,
+    val managed: Boolean? = null,
+    val problem: String? = null,
+    val viewer_url: String? = null,
+    val target_key: String? = null,
+)
+
+@Serializable
+data class ComputerScreenshotResponse(
+    val png: String? = null,
+    val format: String? = null,
+)
+
+@Serializable
+data class LocalVmScreenshotResponse(
+    val image: String? = null,
+)
+
+@Serializable
+data class ComputerJoinResponse(
+    val joinUrl: String? = null,
+    val socketPath: String? = null,
+    val password: String? = null,
+)
+
+@Serializable
+data class BotComputerRow(
+    val botId: String,
+    val threadId: String? = null,
+    val kind: String = "auto",
+    val autoKind: String? = null,
+    val computerId: String? = null,
+    val name: String? = null,
+    val state: String = "unknown",
+    val stateAt: Double? = null,
+    val teamComputerId: String? = null,
+    val boxId: String? = null,
+)
+
+@Serializable
+data class BotComputersPayload(
+    val now: Double? = null,
+    val rows: List<BotComputerRow> = emptyList(),
+)
+
+@Serializable
+data class ManagedBoatInstance(
+    val boxId: String,
+    val name: String = "",
+    val state: String = "unknown",
+    val ownerBotId: String? = null,
+    val ownerName: String? = null,
+    val orphaned: Boolean? = null,
+    val inUse: Boolean? = null,
+)
+
+@Serializable
+data class ManagedBoatsPayload(
+    val configured: Boolean? = null,
+    val available: Boolean? = null,
+    val problem: String? = null,
+    val instances: List<ManagedBoatInstance> = emptyList(),
+)
+
+@Serializable
+data class ManagedVpsInstance(
+    val containerName: String,
+    val name: String? = null,
+    val alias: String? = null,
+    val state: String? = null,
+    val running: Boolean? = null,
+    val ownerBotId: String? = null,
+    val ownerName: String? = null,
+)
+
+@Serializable
+data class ManagedVpsPayload(
+    val configured: Boolean? = null,
+    val available: Boolean? = null,
+    val problem: String? = null,
+    val instances: List<ManagedVpsInstance> = emptyList(),
+)
+
+@Serializable
+data class LocalVmInventoryInstance(
+    val botId: String? = null,
+    val botName: String? = null,
+    val targetKey: String? = null,
+    val container: String? = null,
+    val ready: Boolean? = null,
+    val problem: String? = null,
+)
+
+@Serializable
+data class LocalVmInventoryPayload(
+    val available: Boolean? = null,
+    val maxInstances: Int? = null,
+    val problem: String? = null,
+    val instances: List<LocalVmInventoryInstance> = emptyList(),
+)

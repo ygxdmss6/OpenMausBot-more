@@ -585,6 +585,167 @@ public actor APIClient {
         return res.bot
     }
 
+    // MARK: - Bot 屏幕、工作位置与云电脑管理
+
+    public func fetchServerComputerConfig() async throws -> ServerComputerConfig {
+        try await request(method: "GET", path: "/api/config")
+    }
+
+    /// 修改 Bot 工作位置（`clearComputer = true` 传显式 JSON `null` 切回「自动」）、云端后端或内置浏览器开关。
+    public func patchBotComputer(
+        botId: String,
+        computer: String? = nil,
+        clearComputer: Bool = false,
+        cloudBackend: String? = nil,
+        browser: Bool? = nil,
+        acknowledgeLocalAuto: Bool? = nil
+    ) async throws -> WireBot? {
+        var dict: [String: Any] = [:]
+        if clearComputer {
+            dict["computer"] = NSNull()
+        } else if let computer {
+            dict["computer"] = computer
+        }
+        if let cloudBackend { dict["cloudBackend"] = cloudBackend }
+        if let browser { dict["browser"] = browser }
+        if let acknowledgeLocalAuto { dict["acknowledgeLocalAuto"] = acknowledgeLocalAuto }
+
+        guard let url = buildURL(path: "/api/bots/\(botId)") else {
+            throw OpenMausBotAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "PATCH"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = try JSONSerialization.data(withJSONObject: dict)
+
+        struct Envelope: Decodable { let bot: WireBot? }
+        let res: Envelope = try await execute(req)
+        return res.bot
+    }
+
+    public func fetchBotComputerStatus(botId: String, threadId: String) async throws -> BotComputerStatus {
+        try await request(
+            method: "GET",
+            path: "/api/bots/\(botId)/computer",
+            query: [URLQueryItem(name: "threadId", value: threadId)]
+        )
+    }
+
+    public func fetchBotLocalVmStatus(botId: String, threadId: String) async throws -> LocalVmStatus {
+        try await request(
+            method: "GET",
+            path: "/api/bots/\(botId)/local-computer",
+            query: [URLQueryItem(name: "threadId", value: threadId)]
+        )
+    }
+
+    public func fetchBotComputerControl(botId: String, threadId: String) async throws -> BotComputerControlSnapshot {
+        try await request(
+            method: "GET",
+            path: "/api/bots/\(botId)/computer/control",
+            query: [URLQueryItem(name: "threadId", value: threadId)]
+        )
+    }
+
+    public func postBotComputerControl(
+        botId: String,
+        threadId: String,
+        action: String,
+        controlLeaseId: String? = nil,
+        target: String? = nil
+    ) async throws -> BotComputerControlSnapshot {
+        struct Body: Encodable {
+            let action: String
+            let controlLeaseId: String?
+            let target: String?
+        }
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/computer/control",
+            query: [URLQueryItem(name: "threadId", value: threadId)],
+            body: Body(action: action, controlLeaseId: controlLeaseId, target: target)
+        )
+    }
+
+    public func captureBotComputerScreenshot(botId: String, threadId: String) async throws -> ComputerScreenshotResponse {
+        struct EmptyBody: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/computer/screenshot",
+            query: [URLQueryItem(name: "threadId", value: threadId)],
+            body: EmptyBody()
+        )
+    }
+
+    public func captureBotLocalVmScreenshot(botId: String, threadId: String) async throws -> LocalVmScreenshotResponse {
+        struct EmptyBody: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/local-computer/screenshot",
+            query: [URLQueryItem(name: "threadId", value: threadId)],
+            body: EmptyBody()
+        )
+    }
+
+    public func runBotComputerAction(botId: String, action: String) async throws -> BotComputerStatus {
+        struct EmptyBody: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/computer/\(action)",
+            body: EmptyBody()
+        )
+    }
+
+    public func joinBotComputer(botId: String, threadId: String) async throws -> ComputerJoinResponse {
+        struct EmptyBody: Encodable {}
+        return try await request(
+            method: "POST",
+            path: "/api/bots/\(botId)/computer/join",
+            query: [URLQueryItem(name: "threadId", value: threadId)],
+            body: EmptyBody()
+        )
+    }
+
+    public func runBotLocalVmAction(botId: String, action: String, sharedMode: Bool) async throws -> LocalVmStatus {
+        struct EmptyBody: Encodable {}
+        let path = (sharedMode && action == "start") ? "/api/local-computer/start" : "/api/bots/\(botId)/local-computer/\(action)"
+        return try await request(method: "POST", path: path, body: EmptyBody())
+    }
+
+    public func fetchBotComputersOverview() async throws -> BotComputersPayload {
+        try await request(method: "GET", path: "/api/computers/bots")
+    }
+
+    public func fetchManagedBoats() async throws -> ManagedBoatsPayload {
+        try await request(method: "GET", path: "/api/computers/boxes")
+    }
+
+    public func sleepManagedBoat(boxId: String) async throws {
+        struct EmptyBody: Encodable {}
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/computers/boxes/\(boxId)/sleep",
+            body: EmptyBody()
+        )
+    }
+
+    public func fetchManagedVps() async throws -> ManagedVpsPayload {
+        try await request(method: "GET", path: "/api/computers/vps")
+    }
+
+    public func fetchLocalVmInventory() async throws -> LocalVmInventoryPayload {
+        try await request(method: "GET", path: "/api/local-computer/instances")
+    }
+
+    public func resolveAbsoluteURL(_ pathOrURL: String) -> URL? {
+        if pathOrURL.lowercased().hasPrefix("http://") || pathOrURL.lowercased().hasPrefix("https://") {
+            return URL(string: pathOrURL)
+        }
+        return URL(string: pathOrURL, relativeTo: baseURL)?.absoluteURL
+    }
+
     // MARK: - 附件上传、带鉴权下载与语音合成
 
     public func uploadImage(data: Data, mime: String, uploadId: String = UUID().uuidString) async throws -> UploadedAttachment {

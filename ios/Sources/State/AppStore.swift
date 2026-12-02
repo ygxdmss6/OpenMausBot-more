@@ -35,6 +35,20 @@ struct PendingQueuedMessage: Identifiable, Equatable {
     var hint: String? = nil
 }
 
+/// 发送失败暂存项：绝不静默丢弃用户消息，保留原文与原 `sendId` 支持一键幂等重发或回填编辑。
+struct FailedSendItem: Identifiable, Equatable {
+    var id: String { sendId }
+    let sendId: String
+    let target: ChatTarget
+    let threadId: String
+    let text: String
+    let attachments: [ParsedInlineAttachment]
+    let replyToId: String?
+    let mentions: [String]?
+    let errorMessage: String
+    let createdAt: Double
+}
+
 @Observable
 @MainActor
 final class AppStore {
@@ -94,6 +108,8 @@ final class AppStore {
     var activeEndpointRTTMs: Int?
     var pendingThinkingThreads: Set<String> = []
     var pendingQueuedByThread: [String: [PendingQueuedMessage]] = [:]
+    var failedSendsByThread: [String: [FailedSendItem]] = [:]
+    var serverComputerConfig: ServerComputerConfig?
     var messagesByThread: [String: [WireMessage]] = [:]
     var hasMoreByThread: [String: Bool] = [:]
     var loadingOlderThreads: Set<String> = []
@@ -502,6 +518,8 @@ final class AppStore {
         liveEngine.reset()
         messagesByThread.removeAll()
         pendingQueuedByThread.removeAll()
+        failedSendsByThread.removeAll()
+        serverComputerConfig = nil
         await connect(profile: profile, token: token)
     }
 
@@ -520,6 +538,8 @@ final class AppStore {
         groups = []
         messagesByThread = [:]
         pendingQueuedByThread = [:]
+        failedSendsByThread = [:]
+        serverComputerConfig = nil
         hasMoreByThread = [:]
         liveEngine.reset()
         connectionState = .disconnected
@@ -547,6 +567,7 @@ final class AppStore {
             try await refreshSnapshot()
             startEventStreamLoop()
             Task { await self.loadInstances() }
+            Task { await self.loadServerComputerConfig() }
         } catch let error as OpenMausBotAPIError {
             if case .unauthorized(let msg) = error {
                 bannerError = msg
@@ -565,10 +586,17 @@ final class AppStore {
 
     func reconnectIfNeeded() async {
         guard let profile = activeProfile, let token = keychain.loadToken(for: profile.id) else { return }
-        if apiClient == nil {
-            await connect(profile: profile, token: token)
+        if let client = apiClient {
+            // 后台切回前台或 Wi-Fi/5G 切换时探测当前线路存活；若失联且存在备用线路，立即自动竞速切线！
+            let rtt = await client.measureHealthRTT()
+            if rtt != nil {
+                activeEndpointRTTMs = rtt
+                startEventStreamLoop()
+            } else {
+                await connect(profile: profile, token: token)
+            }
         } else {
-            startEventStreamLoop()
+            await connect(profile: profile, token: token)
         }
     }
 
@@ -799,20 +827,48 @@ final class AppStore {
         text: String,
         attachments: [ParsedInlineAttachment] = [],
         replyToId: String? = nil,
-        mentions: [String]? = nil
+        mentions: [String]? = nil,
+        existingSendId: String? = nil
     ) async {
-        guard let client = apiClient else { return }
         let fullText = AttachmentMarkup.compose(text: text, attachments: attachments)
         guard !fullText.isEmpty else { return }
 
-        let sendId = UUID().uuidString
+        let sendId = existingSendId ?? UUID().uuidString
         let nowMs = Date().timeIntervalSince1970 * 1000
+
+        guard apiClient != nil else {
+            let errMsg = "尚未连接到服务器，请检查网络或重新连接"
+            let tid: String? = {
+                switch target {
+                case .bot(let id): return bots.first(where: { $0.id == id })?.threadId
+                case .group(let id): return groups.first(where: { $0.id == id })?.threadId
+                }
+            }()
+            if let tid {
+                recordFailedSend(FailedSendItem(
+                    sendId: sendId,
+                    target: target,
+                    threadId: tid,
+                    text: text,
+                    attachments: attachments,
+                    replyToId: replyToId,
+                    mentions: mentions,
+                    errorMessage: errMsg,
+                    createdAt: nowMs
+                ))
+            }
+            bannerError = errMsg
+            Haptics.warning()
+            return
+        }
         Haptics.light()
 
+        // 清理之前同一 sendId 的失败记录（如用户点击一键重发）
         switch target {
         case .bot(let botId):
             guard let bot = bots.first(where: { $0.id == botId }) else { return }
             let threadId = bot.threadId
+            dismissFailedSend(threadId: threadId, sendId: sendId)
             let optimistic = WireMessage(
                 id: "optimistic-\(sendId)",
                 role: "user",
@@ -825,14 +881,16 @@ final class AppStore {
             appendOrReplaceMessage(threadId: threadId, message: optimistic)
             pendingThinkingThreads.insert(threadId)
             do {
-                let receipt = try await client.sendBotMessage(
-                    botId: botId,
-                    threadId: threadId,
-                    text: fullText,
-                    sendId: sendId,
-                    replyToId: replyToId,
-                    followUp: bot.isWorking ? "steer" : nil
-                )
+                let receipt = try await executeSendWithFailover { client in
+                    try await client.sendBotMessage(
+                        botId: botId,
+                        threadId: threadId,
+                        text: fullText,
+                        sendId: sendId,
+                        replyToId: replyToId,
+                        followUp: bot.isWorking ? "steer" : nil
+                    )
+                }
                 let resolvedThreadId = receipt.threadId ?? threadId
                 if let confirmed = receipt.message {
                     appendOrReplaceMessage(threadId: resolvedThreadId, message: confirmed)
@@ -854,13 +912,25 @@ final class AppStore {
             } catch {
                 pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)
-                bannerError = error.localizedDescription
+                recordFailedSend(FailedSendItem(
+                    sendId: sendId,
+                    target: target,
+                    threadId: threadId,
+                    text: text,
+                    attachments: attachments,
+                    replyToId: replyToId,
+                    mentions: mentions,
+                    errorMessage: error.localizedDescription,
+                    createdAt: nowMs
+                ))
+                bannerError = "消息发送失败：\(error.localizedDescription)"
                 Haptics.warning()
             }
 
         case .group(let groupId):
             guard let group = groups.first(where: { $0.id == groupId }) else { return }
             let threadId = group.threadId
+            dismissFailedSend(threadId: threadId, sendId: sendId)
             let optimistic = WireMessage(
                 id: "optimistic-\(sendId)",
                 role: "user",
@@ -873,14 +943,16 @@ final class AppStore {
             appendOrReplaceMessage(threadId: threadId, message: optimistic)
             pendingThinkingThreads.insert(threadId)
             do {
-                let receipt = try await client.sendGroupMessage(
-                    groupId: groupId,
-                    threadId: threadId,
-                    text: fullText,
-                    sendId: sendId,
-                    replyToId: replyToId,
-                    mentions: mentions?.isEmpty == false ? mentions : nil
-                )
+                let receipt = try await executeSendWithFailover { client in
+                    try await client.sendGroupMessage(
+                        groupId: groupId,
+                        threadId: threadId,
+                        text: fullText,
+                        sendId: sendId,
+                        replyToId: replyToId,
+                        mentions: mentions?.isEmpty == false ? mentions : nil
+                    )
+                }
                 let resolvedThreadId = receipt.threadId ?? threadId
                 if let confirmed = receipt.message {
                     appendOrReplaceMessage(threadId: resolvedThreadId, message: confirmed)
@@ -903,9 +975,97 @@ final class AppStore {
             } catch {
                 pendingThinkingThreads.remove(threadId)
                 removeMessage(threadId: threadId, id: optimistic.id)
-                bannerError = error.localizedDescription
+                recordFailedSend(FailedSendItem(
+                    sendId: sendId,
+                    target: target,
+                    threadId: threadId,
+                    text: text,
+                    attachments: attachments,
+                    replyToId: replyToId,
+                    mentions: mentions,
+                    errorMessage: error.localizedDescription,
+                    createdAt: nowMs
+                ))
+                bannerError = "消息发送失败：\(error.localizedDescription)"
                 Haptics.warning()
             }
+        }
+    }
+
+    /// 幂等发送 + 自动瞬断重试 + 多线路故障自动切换（彻底杜绝锁屏恢复 TCP 复位或 Wi-Fi/5G 切换导致消息消失）。
+    private func executeSendWithFailover(_ operation: (APIClient) async throws -> SendMessageReceipt) async throws -> SendMessageReceipt {
+        guard let initialClient = apiClient else {
+            throw OpenMausBotAPIError.unauthorized("尚未连接到服务器")
+        }
+        do {
+            return try await operation(initialClient)
+        } catch let firstError {
+            guard isRetryableSendError(firstError) else { throw firstError }
+            // 第 1 次重试：350ms 后快速重连克服后台切回 TCP keep-alive 复位（沿用同一 sendId 服务端幂等去重）
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            do {
+                let currentClient = apiClient ?? initialClient
+                return try await operation(currentClient)
+            } catch let secondError {
+                guard isRetryableSendError(secondError) else { throw secondError }
+                // 第 2 次重试：若配置了多条候选线路（局域网 / Tailscale / 公网），自动竞速切换到当前可达线路再发！
+                if let profile = activeProfile,
+                   let token = keychain.loadToken(for: profile.id),
+                   profile.allCandidateURLs.count > 1,
+                   let switchedURL = await APIClient.selectReachableURL(from: profile.allCandidateURLs) {
+                    let nextClient = APIClient(baseURL: switchedURL, token: token)
+                    self.apiClient = nextClient
+                    self.activeEndpointURL = switchedURL.absoluteString
+                    self.activeEndpointRTTMs = await nextClient.measureHealthRTT()
+                    self.startEventStreamLoop()
+                    return try await operation(nextClient)
+                }
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                return try await operation(apiClient ?? initialClient)
+            }
+        }
+    }
+
+    private func isRetryableSendError(_ error: Error) -> Bool {
+        if let apiErr = error as? OpenMausBotAPIError {
+            switch apiErr {
+            case .network:
+                return true
+            case .serverError(let status, _):
+                return status >= 500 || status == 408 || status == 429
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private func recordFailedSend(_ item: FailedSendItem) {
+        var list = failedSendsByThread[item.threadId] ?? []
+        list.removeAll { $0.sendId == item.sendId }
+        list.append(item)
+        failedSendsByThread[item.threadId] = list
+    }
+
+    func retryFailedSend(threadId: String, sendId: String) async {
+        guard let item = failedSendsByThread[threadId]?.first(where: { $0.sendId == sendId }) else { return }
+        await sendMessage(
+            to: item.target,
+            text: item.text,
+            attachments: item.attachments,
+            replyToId: item.replyToId,
+            mentions: item.mentions,
+            existingSendId: item.sendId
+        )
+    }
+
+    func dismissFailedSend(threadId: String, sendId: String) {
+        guard var list = failedSendsByThread[threadId] else { return }
+        list.removeAll { $0.sendId == sendId }
+        if list.isEmpty {
+            failedSendsByThread.removeValue(forKey: threadId)
+        } else {
+            failedSendsByThread[threadId] = list
         }
     }
 
@@ -1125,6 +1285,151 @@ final class AppStore {
         } catch {
             bannerError = error.localizedDescription
         }
+    }
+
+    // MARK: - Bot 屏幕、工作位置与云电脑管理
+
+    func loadServerComputerConfig() async {
+        guard let client = apiClient else { return }
+        if let cfg = try? await client.fetchServerComputerConfig() {
+            serverComputerConfig = cfg
+        }
+    }
+
+    func computerPlaceShortLabel(for bot: WireBot) -> String {
+        switch bot.computer {
+        case nil: return "自动"
+        case "cloud": return bot.cloudBackend == "vps" ? "VPS 云电脑" : "云端桌面"
+        case "vm": return "私有桌面"
+        case "local": return "这台 Mac"
+        case "browser": return "浏览器"
+        case "off": return "关闭"
+        default: return bot.computer ?? "自动"
+        }
+    }
+
+    func updateBotComputer(
+        botId: String,
+        computer: String? = nil,
+        clearComputer: Bool = false,
+        cloudBackend: String? = nil,
+        browser: Bool? = nil,
+        acknowledgeLocalAuto: Bool? = nil
+    ) async throws {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        if let updated = try await client.patchBotComputer(
+            botId: botId,
+            computer: computer,
+            clearComputer: clearComputer,
+            cloudBackend: cloudBackend,
+            browser: browser,
+            acknowledgeLocalAuto: acknowledgeLocalAuto
+        ) {
+            if let idx = bots.firstIndex(where: { $0.id == updated.id }) {
+                bots[idx] = updated
+            }
+        }
+        Haptics.success()
+    }
+
+    func fetchBotComputerStatus(botId: String, threadId: String) async throws -> BotComputerStatus {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.fetchBotComputerStatus(botId: botId, threadId: threadId)
+    }
+
+    func fetchBotLocalVmStatus(botId: String, threadId: String) async throws -> LocalVmStatus {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.fetchBotLocalVmStatus(botId: botId, threadId: threadId)
+    }
+
+    func fetchBotComputerControl(botId: String, threadId: String) async throws -> BotComputerControlSnapshot {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.fetchBotComputerControl(botId: botId, threadId: threadId)
+    }
+
+    func setBotComputerControl(
+        botId: String,
+        threadId: String,
+        action: String,
+        controlLeaseId: String? = nil,
+        target: String? = nil
+    ) async throws -> BotComputerControlSnapshot {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.postBotComputerControl(
+            botId: botId,
+            threadId: threadId,
+            action: action,
+            controlLeaseId: controlLeaseId,
+            target: target
+        )
+    }
+
+    func captureBotComputerScreenshot(botId: String, threadId: String) async throws -> UIImage? {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let res = try await client.captureBotComputerScreenshot(botId: botId, threadId: threadId)
+        guard let raw = res.png, !raw.isEmpty else { return nil }
+        return decodeBase64Image(raw)
+    }
+
+    func captureBotLocalVmScreenshot(botId: String, threadId: String) async throws -> UIImage? {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let res = try await client.captureBotLocalVmScreenshot(botId: botId, threadId: threadId)
+        guard let raw = res.image, !raw.isEmpty else { return nil }
+        return decodeBase64Image(raw)
+    }
+
+    func runBotComputerAction(botId: String, action: String) async throws -> BotComputerStatus {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.runBotComputerAction(botId: botId, action: action)
+    }
+
+    func joinBotComputerURL(botId: String, threadId: String) async throws -> URL? {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let res = try await client.joinBotComputer(botId: botId, threadId: threadId)
+        guard let raw = res.joinUrl, !raw.isEmpty else { return nil }
+        return await client.resolveAbsoluteURL(raw)
+    }
+
+    func runBotLocalVmAction(botId: String, action: String, sharedMode: Bool) async throws -> LocalVmStatus {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.runBotLocalVmAction(botId: botId, action: action, sharedMode: sharedMode)
+    }
+
+    func fetchBotComputersOverview() async throws -> BotComputersPayload {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.fetchBotComputersOverview()
+    }
+
+    func fetchManagedBoats() async throws -> ManagedBoatsPayload {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.fetchManagedBoats()
+    }
+
+    func sleepManagedBoat(boxId: String) async throws {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        try await client.sleepManagedBoat(boxId: boxId)
+        Haptics.success()
+    }
+
+    func fetchManagedVps() async throws -> ManagedVpsPayload {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.fetchManagedVps()
+    }
+
+    func fetchLocalVmInventory() async throws -> LocalVmInventoryPayload {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        return try await client.fetchLocalVmInventory()
+    }
+
+    private func decodeBase64Image(_ raw: String) -> UIImage? {
+        let pure: String
+        if let comma = raw.firstIndex(of: ","), raw.hasPrefix("data:") {
+            pure = String(raw[raw.index(after: comma)...])
+        } else {
+            pure = raw
+        }
+        guard let data = Data(base64Encoded: pure, options: .ignoreUnknownCharacters) else { return nil }
+        return UIImage(data: data)
     }
 
     // MARK: - 带鉴权图片缓存与语音朗读

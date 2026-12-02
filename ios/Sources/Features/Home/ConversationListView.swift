@@ -14,6 +14,7 @@ struct ConversationListView: View {
     @State private var showingSettings = false
     @State private var settingsGroupId: String?
     @State private var modelSheetBotId: String?
+    @State private var computerSheetBotId: String?
 
     private enum FeedItem: Identifiable {
         case group(WireGroup, lastAt: Double)
@@ -262,6 +263,16 @@ struct ConversationListView: View {
                     BotModelSheet(botId: bid)
                 }
             }
+            .sheet(
+                isPresented: Binding(
+                    get: { computerSheetBotId != nil },
+                    set: { if !$0 { computerSheetBotId = nil } }
+                )
+            ) {
+                if let bid = computerSheetBotId {
+                    BotComputerSheet(botId: bid, initialTab: .screen)
+                }
+            }
             .task {
                 if store.connectorCatalog.isEmpty && store.isPaired {
                     await store.loadConnectors()
@@ -388,6 +399,11 @@ struct ConversationListView: View {
                 }
             }
             Button {
+                computerSheetBotId = bot.id
+            } label: {
+                Label("屏幕与云电脑", systemImage: "desktopcomputer")
+            }
+            Button {
                 modelSheetBotId = bot.id
             } label: {
                 Label("切换模型与速度", systemImage: "slider.horizontal.3")
@@ -497,6 +513,11 @@ struct ConversationListView: View {
                 } label: {
                     Label("标为已读", systemImage: "checkmark.circle")
                 }
+            }
+            Button {
+                computerSheetBotId = bot.id
+            } label: {
+                Label("屏幕与云电脑", systemImage: "desktopcomputer")
             }
             Button {
                 modelSheetBotId = bot.id

@@ -105,6 +105,11 @@ public struct WireBot: Codable, Sendable, Equatable, Identifiable {
     public let hidden: Bool?
     public let section: String?
     public let voice: String?
+    public let computer: String?
+    public let cloudBackend: String?
+    public let browser: Bool?
+    public let approvalMode: String?
+    public let autoStartVps: Bool?
     public let modelSelection: ModelSelection?
     public let tasks: [WireTask]?
     public let messages: [WireMessage]?
@@ -135,6 +140,11 @@ public struct WireBot: Codable, Sendable, Equatable, Identifiable {
         hidden: Bool? = nil,
         section: String? = nil,
         voice: String? = nil,
+        computer: String? = nil,
+        cloudBackend: String? = nil,
+        browser: Bool? = nil,
+        approvalMode: String? = nil,
+        autoStartVps: Bool? = nil,
         modelSelection: ModelSelection? = nil,
         tasks: [WireTask]? = nil,
         messages: [WireMessage]? = nil,
@@ -160,6 +170,11 @@ public struct WireBot: Codable, Sendable, Equatable, Identifiable {
         self.hidden = hidden
         self.section = section
         self.voice = voice
+        self.computer = computer
+        self.cloudBackend = cloudBackend
+        self.browser = browser
+        self.approvalMode = approvalMode
+        self.autoStartVps = autoStartVps
         self.modelSelection = modelSelection
         self.tasks = tasks
         self.messages = messages
@@ -995,4 +1010,168 @@ extension ServerFrame: Decodable {
             self = .unknown(kind: kind)
         }
     }
+}
+
+// MARK: - Bot 屏幕、工作位置与云电脑管理模型
+
+public struct ServerComputerBoxConfig: Codable, Sendable, Equatable {
+    public let configured: Bool?
+    public let included: Bool?
+}
+
+public struct ServerComputerVpsConfig: Codable, Sendable, Equatable {
+    public let configured: Bool?
+    public let sshAlias: String?
+}
+
+public struct ServerComputerLocalVmConfig: Codable, Sendable, Equatable {
+    public let mode: String?
+    public let maxInstances: Int?
+}
+
+public struct ServerComputerFeaturesConfig: Codable, Sendable, Equatable {
+    public let browser: Bool?
+}
+
+public struct ServerComputerConfig: Codable, Sendable, Equatable {
+    public let computerName: String?
+    public let box: ServerComputerBoxConfig?
+    public let vps: ServerComputerVpsConfig?
+    public let localVm: ServerComputerLocalVmConfig?
+    public let features: ServerComputerFeaturesConfig?
+}
+
+public struct BotComputerBoxInfo: Codable, Sendable, Equatable {
+    public let boxId: String?
+    public let state: String?
+    public let name: String?
+}
+
+public struct BotTeamComputerInfo: Codable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+}
+
+public struct BotComputerStatus: Codable, Sendable, Equatable {
+    public let surface: String?
+    public let backend: String?
+    public let configured: Bool?
+    public let ready: Bool?
+    public let container: String?
+    public let imageMatches: Bool?
+    public let managed: Bool?
+    public let problem: String?
+    public let state: String?
+    public let box: BotComputerBoxInfo?
+    public let teamComputer: BotTeamComputerInfo?
+}
+
+public struct BotComputerControlSnapshot: Codable, Sendable, Equatable {
+    public let held: Bool?
+    public let helpReason: String?
+    public let heldSinceMs: Double?
+    public let owned: Bool?
+    public let acquired: Bool?
+    public let released: Bool?
+}
+
+public struct LocalVmStatus: Codable, Sendable, Equatable {
+    public let mode: String?
+    public let container: String?
+    public let ready: Bool?
+    public let desktopReady: Bool?
+    public let resumable: Bool?
+    public let image: Bool?
+    public let create_supported: Bool?
+    public let managed: Bool?
+    public let problem: String?
+    public let viewer_url: String?
+    public let target_key: String?
+}
+
+public struct ComputerScreenshotResponse: Codable, Sendable {
+    public let png: String?
+    public let format: String?
+}
+
+public struct LocalVmScreenshotResponse: Codable, Sendable {
+    public let image: String?
+}
+
+public struct ComputerJoinResponse: Codable, Sendable {
+    public let joinUrl: String?
+    public let socketPath: String?
+    public let password: String?
+}
+
+public struct BotComputerRow: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { threadId.map { "\(botId):\($0)" } ?? botId }
+    public let botId: String
+    public let threadId: String?
+    public let kind: String
+    public let autoKind: String?
+    public let computerId: String?
+    public let name: String?
+    public let state: String
+    public let stateAt: Double?
+    public let teamComputerId: String?
+    public let boxId: String?
+}
+
+public struct BotComputersPayload: Codable, Sendable {
+    public let now: Double?
+    public let rows: [BotComputerRow]
+}
+
+public struct ManagedBoatInstance: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { boxId }
+    public let boxId: String
+    public let name: String
+    public let state: String
+    public let ownerBotId: String?
+    public let ownerName: String?
+    public let orphaned: Bool?
+    public let inUse: Bool?
+}
+
+public struct ManagedBoatsPayload: Codable, Sendable {
+    public let configured: Bool?
+    public let available: Bool?
+    public let problem: String?
+    public let instances: [ManagedBoatInstance]
+}
+
+public struct ManagedVpsInstance: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(alias ?? "default"):\(containerName)" }
+    public let containerName: String
+    public let name: String?
+    public let alias: String?
+    public let state: String?
+    public let running: Bool?
+    public let ownerBotId: String?
+    public let ownerName: String?
+}
+
+public struct ManagedVpsPayload: Codable, Sendable {
+    public let configured: Bool?
+    public let available: Bool?
+    public let problem: String?
+    public let instances: [ManagedVpsInstance]
+}
+
+public struct LocalVmInventoryInstance: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { botId ?? targetKey ?? UUID().uuidString }
+    public let botId: String?
+    public let botName: String?
+    public let targetKey: String?
+    public let container: String?
+    public let ready: Bool?
+    public let problem: String?
+}
+
+public struct LocalVmInventoryPayload: Codable, Sendable {
+    public let available: Bool?
+    public let maxInstances: Int?
+    public let problem: String?
+    public let instances: [LocalVmInventoryInstance]
 }

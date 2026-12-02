@@ -19,6 +19,7 @@ struct RoomSettingsView: View {
     @State private var saving = false
     @State private var statusMessage: String?
     @State private var editingModelBotId: String?
+    @State private var editingComputerBotId: String?
 
     private var group: WireGroup? {
         store.groups.first(where: { $0.id == groupId })
@@ -135,6 +136,25 @@ struct RoomSettingsView: View {
                                 }
                                 .buttonStyle(.plain)
                                 Spacer()
+                                Button {
+                                    Haptics.light()
+                                    editingComputerBotId = member.id
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "desktopcomputer")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text(store.computerPlaceShortLabel(for: member))
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(GrokTheme.accent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(GrokTheme.accent.opacity(0.12))
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+
                                 Toggle(
                                     "",
                                     isOn: Binding(
@@ -193,6 +213,16 @@ struct RoomSettingsView: View {
                 ) {
                     if let bid = editingModelBotId {
                         BotModelSheet(botId: bid)
+                    }
+                }
+                .sheet(
+                    isPresented: Binding(
+                        get: { editingComputerBotId != nil },
+                        set: { if !$0 { editingComputerBotId = nil } }
+                    )
+                ) {
+                    if let bid = editingComputerBotId {
+                        BotComputerSheet(botId: bid, initialTab: .screen)
                     }
                 }
             } else {
@@ -362,11 +392,31 @@ struct SettingsSheetView: View {
     @State private var lanEndpointInput = ""
     @State private var busyAction = false
     @State private var feedbackText: String?
+    @State private var showingFleetComputers = false
 
     var body: some View {
         @Bindable var bindableStore = store
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        Haptics.light()
+                        showingFleetComputers = true
+                    } label: {
+                        HStack {
+                            Label("云电脑与 Bot 工作位置", systemImage: "desktopcomputer")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                } header: {
+                    Text("电脑与云端桌面")
+                } footer: {
+                    Text("集中查看各 Bot 当前使用的电脑（这台 Mac / 云端桌面 / 私有桌面 / 浏览器），管理运行中的云端桌面并一键休眠。")
+                }
+
                 Section("外观主题") {
                     Picker("主题", selection: $bindableStore.appearance) {
                         ForEach(AppAppearance.allCases) { item in
@@ -474,6 +524,9 @@ struct SettingsSheetView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showingFleetComputers) {
+                BotComputerSheet(botId: store.heroBot?.id, initialTab: .fleet)
             }
         }
     }

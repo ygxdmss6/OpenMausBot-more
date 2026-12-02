@@ -46,6 +46,7 @@ import java.util.concurrent.TimeUnit
 @Serializable private data class BotModelBody(val modelSelection: ModelSelection, val threadId: String? = null)
 @Serializable private data class AuthorizeConnectorBody(val alias: String? = null)
 @Serializable private data class SpeakBody(val text: String, val botId: String? = null, val voiceId: String? = null)
+@Serializable private data class ComputerControlBody(val action: String, val controlLeaseId: String? = null, val target: String? = null)
 @Serializable private data class ErrorEnvelope(val error: String? = null)
 
 sealed class OpenMausBotApiException(override val message: String) : Exception(message) {
@@ -309,6 +310,129 @@ class APIClient(
     suspend fun setBotModel(botId: String, selection: ModelSelection, threadId: String? = null): WireBot? {
         val res: BotEnvelope = patchJson("/api/bots/${encodeSegment(botId)}", BotModelBody(selection, threadId))
         return res.bot
+    }
+
+    // MARK: - Bot 屏幕、工作位置与云电脑管理
+
+    suspend fun fetchServerComputerConfig(): ServerComputerConfig = getJson("/api/config")
+
+    /** 修改 Bot 工作位置（`clearComputer = true` 显式写 JSON `null` 切回自动）、云端后端或内置浏览器开关。 */
+    suspend fun patchBotComputer(
+        botId: String,
+        computer: String? = null,
+        clearComputer: Boolean = false,
+        cloudBackend: String? = null,
+        browser: Boolean? = null,
+        acknowledgeLocalAuto: Boolean? = null,
+    ): WireBot? {
+        val obj = buildJsonObject {
+            if (clearComputer) {
+                put("computer", JsonNull)
+            } else if (computer != null) {
+                put("computer", JsonPrimitive(computer))
+            }
+            if (cloudBackend != null) put("cloudBackend", JsonPrimitive(cloudBackend))
+            if (browser != null) put("browser", JsonPrimitive(browser))
+            if (acknowledgeLocalAuto != null) put("acknowledgeLocalAuto", JsonPrimitive(acknowledgeLocalAuto))
+        }
+        val raw = executeRaw(
+            "PATCH",
+            "/api/bots/${encodeSegment(botId)}",
+            rawJsonBody = WireJson.encodeToString(JsonObject.serializer(), obj),
+        )
+        return decode<BotEnvelope>(raw).bot
+    }
+
+    suspend fun fetchBotComputerStatus(botId: String, threadId: String): BotComputerStatus =
+        getJson("/api/bots/${encodeSegment(botId)}/computer", mapOf("threadId" to threadId))
+
+    suspend fun fetchBotLocalVmStatus(botId: String, threadId: String): LocalVmStatus =
+        getJson("/api/bots/${encodeSegment(botId)}/local-computer", mapOf("threadId" to threadId))
+
+    suspend fun fetchBotComputerControl(botId: String, threadId: String): BotComputerControlSnapshot =
+        getJson("/api/bots/${encodeSegment(botId)}/computer/control", mapOf("threadId" to threadId))
+
+    suspend fun postBotComputerControl(
+        botId: String,
+        threadId: String,
+        action: String,
+        controlLeaseId: String? = null,
+        target: String? = null,
+    ): BotComputerControlSnapshot {
+        val payload = WireJson.encodeToString(ComputerControlBody(action, controlLeaseId, target))
+        val raw = executeRaw(
+            "POST",
+            "/api/bots/${encodeSegment(botId)}/computer/control",
+            query = mapOf("threadId" to threadId),
+            rawJsonBody = payload,
+        )
+        return decode(raw)
+    }
+
+    suspend fun captureBotComputerScreenshot(botId: String, threadId: String): ComputerScreenshotResponse {
+        val raw = executeRaw(
+            "POST",
+            "/api/bots/${encodeSegment(botId)}/computer/screenshot",
+            query = mapOf("threadId" to threadId),
+            rawJsonBody = "{}",
+        )
+        return decode(raw)
+    }
+
+    suspend fun captureBotLocalVmScreenshot(botId: String, threadId: String): LocalVmScreenshotResponse {
+        val raw = executeRaw(
+            "POST",
+            "/api/bots/${encodeSegment(botId)}/local-computer/screenshot",
+            query = mapOf("threadId" to threadId),
+            rawJsonBody = "{}",
+        )
+        return decode(raw)
+    }
+
+    suspend fun runBotComputerAction(botId: String, action: String): BotComputerStatus {
+        val raw = executeRaw("POST", "/api/bots/${encodeSegment(botId)}/computer/${encodeSegment(action)}", rawJsonBody = "{}")
+        return decode(raw)
+    }
+
+    suspend fun joinBotComputer(botId: String, threadId: String): ComputerJoinResponse {
+        val raw = executeRaw(
+            "POST",
+            "/api/bots/${encodeSegment(botId)}/computer/join",
+            query = mapOf("threadId" to threadId),
+            rawJsonBody = "{}",
+        )
+        return decode(raw)
+    }
+
+    suspend fun runBotLocalVmAction(botId: String, action: String, sharedMode: Boolean): LocalVmStatus {
+        val path = if (sharedMode && action == "start") {
+            "/api/local-computer/start"
+        } else {
+            "/api/bots/${encodeSegment(botId)}/local-computer/${encodeSegment(action)}"
+        }
+        val raw = executeRaw("POST", path, rawJsonBody = "{}")
+        return decode(raw)
+    }
+
+    suspend fun fetchBotComputersOverview(): BotComputersPayload = getJson("/api/computers/bots")
+
+    suspend fun fetchManagedBoats(): ManagedBoatsPayload = getJson("/api/computers/boxes")
+
+    suspend fun sleepManagedBoat(boxId: String) {
+        executeRaw("POST", "/api/computers/boxes/${encodeSegment(boxId)}/sleep", rawJsonBody = "{}")
+    }
+
+    suspend fun fetchManagedVps(): ManagedVpsPayload = getJson("/api/computers/vps")
+
+    suspend fun fetchLocalVmInventory(): LocalVmInventoryPayload = getJson("/api/local-computer/instances")
+
+    fun resolveAbsoluteUrl(pathOrUrl: String): String {
+        if (pathOrUrl.startsWith("http://", ignoreCase = true) || pathOrUrl.startsWith("https://", ignoreCase = true)) {
+            return pathOrUrl
+        }
+        val cleanBase = baseUrl.trimEnd('/')
+        val path = if (pathOrUrl.startsWith("/")) pathOrUrl else "/$pathOrUrl"
+        return "$cleanBase$path"
     }
 
     // MARK: - 关联应用（Connectors / MCP）

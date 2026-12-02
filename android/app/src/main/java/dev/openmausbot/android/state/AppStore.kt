@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.os.Build
+import android.util.Base64
 import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,6 +72,19 @@ data class PendingQueuedMessage(
     val hint: String? = null,
 )
 
+/** 发送最终失败的消息占位（绝不静默消失，支持一键原样幂等重发、回填编辑或删除）。 */
+data class FailedSendItem(
+    val sendId: String,
+    val target: ChatTarget,
+    val threadId: String,
+    val text: String,
+    val attachments: List<ParsedInlineAttachment>,
+    val replyToId: String?,
+    val mentions: List<String>?,
+    val errorMessage: String,
+    val createdAt: Double,
+)
+
 /**
  * 全局应用状态中心（1:1 复刻 iOS `AppStore.swift`）：
  * 负责多服务器配对与局域网竞速直连、SSE 逐字节实时事件流、发消息防断流保底同步、
@@ -113,6 +127,10 @@ class AppStore(context: Context) {
     var pendingThinkingThreads by mutableStateOf<Set<String>>(emptySet())
         private set
     var pendingQueuedByThread by mutableStateOf<Map<String, List<PendingQueuedMessage>>>(emptyMap())
+        private set
+    var failedSendsByThread by mutableStateOf<Map<String, List<FailedSendItem>>>(emptyMap())
+        private set
+    var serverComputerConfig by mutableStateOf<ServerComputerConfig?>(null)
         private set
     var messagesByThread by mutableStateOf<Map<String, List<WireMessage>>>(emptyMap())
         private set
@@ -254,15 +272,23 @@ class AppStore(context: Context) {
     fun onAppForeground() {
         if (!isPaired) return
         scope.launch {
-            if (apiClient == null) {
-                val p = activeProfile ?: return@launch
-                val t = vault.loadToken(p.id) ?: return@launch
-                connect(p, t)
+            val profile = activeProfile ?: return@launch
+            val token = vault.loadToken(profile.id) ?: return@launch
+            val client = apiClient
+            if (client == null) {
+                connect(profile, token)
             } else {
-                if (sseJob?.isActive != true) {
-                    startEventStreamLoop()
+                // 前台恢复或 Wi-Fi/5G 切换后先快检当前线路是否仍可达；失联即刻竞速切线！
+                val rtt = client.measureHealthRttMs()
+                if (rtt != null) {
+                    activeEndpointRttMs = rtt
+                    if (sseJob?.isActive != true) {
+                        startEventStreamLoop()
+                    }
+                    runCatching { refreshSnapshot() }
+                } else {
+                    connect(profile, token)
                 }
-                runCatching { refreshSnapshot() }
             }
         }
     }
@@ -310,6 +336,8 @@ class AppStore(context: Context) {
         liveEngine.reset()
         messagesByThread = emptyMap()
         pendingQueuedByThread = emptyMap()
+        failedSendsByThread = emptyMap()
+        serverComputerConfig = null
         connect(profile, token)
     }
 
@@ -332,6 +360,8 @@ class AppStore(context: Context) {
         groups = emptyList()
         messagesByThread = emptyMap()
         pendingQueuedByThread = emptyMap()
+        failedSendsByThread = emptyMap()
+        serverComputerConfig = null
         hasMoreByThread = emptyMap()
         liveEngine.reset()
         connectionState = ConnectionState.Disconnected
@@ -384,6 +414,7 @@ class AppStore(context: Context) {
             refreshSnapshot()
             startEventStreamLoop()
             scope.launch { loadInstances() }
+            scope.launch { loadServerComputerConfig() }
         } catch (e: OpenMausBotApiException.Unauthorized) {
             bannerError = e.message
             connectionState = ConnectionState.Disconnected
@@ -596,18 +627,44 @@ class AppStore(context: Context) {
         attachments: List<ParsedInlineAttachment> = emptyList(),
         replyToId: String? = null,
         mentions: List<String>? = null,
+        existingSendId: String? = null,
     ) {
-        val client = apiClient ?: return
         val fullText = AttachmentMarkup.compose(text, attachments)
         if (fullText.isEmpty()) return
 
-        val sendId = UUID.randomUUID().toString()
+        val sendId = existingSendId ?: UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis().toDouble()
+
+        if (apiClient == null) {
+            val threadId = when (target) {
+                is ChatTarget.Bot -> bots.firstOrNull { it.id == target.botId }?.threadId
+                is ChatTarget.Group -> groups.firstOrNull { it.id == target.groupId }?.threadId
+            }
+            val msg = "尚未连接到服务器，请检查网络或重新连接"
+            if (threadId != null) {
+                recordFailedSend(
+                    FailedSendItem(
+                        sendId = sendId,
+                        target = target,
+                        threadId = threadId,
+                        text = text,
+                        attachments = attachments,
+                        replyToId = replyToId,
+                        mentions = mentions,
+                        errorMessage = msg,
+                        createdAt = nowMs,
+                    )
+                )
+            }
+            bannerError = msg
+            return
+        }
 
         when (target) {
             is ChatTarget.Bot -> {
                 val bot = bots.firstOrNull { it.id == target.botId } ?: return
                 val threadId = bot.threadId
+                dismissFailedSend(threadId, sendId)
                 val optimistic = WireMessage(
                     id = "optimistic-$sendId",
                     role = "user",
@@ -620,14 +677,16 @@ class AppStore(context: Context) {
                 appendOrReplaceMessage(threadId, optimistic)
                 pendingThinkingThreads = pendingThinkingThreads + threadId
                 try {
-                    val receipt = client.sendBotMessage(
-                        botId = bot.id,
-                        threadId = threadId,
-                        text = fullText,
-                        sendId = sendId,
-                        replyToId = replyToId,
-                        followUp = if (bot.isWorking) "steer" else null,
-                    )
+                    val receipt = executeSendWithFailover { activeClient ->
+                        activeClient.sendBotMessage(
+                            botId = bot.id,
+                            threadId = threadId,
+                            text = fullText,
+                            sendId = sendId,
+                            replyToId = replyToId,
+                            followUp = if (bot.isWorking) "steer" else null,
+                        )
+                    }
                     val resolvedThreadId = receipt.threadId ?: threadId
                     val confirmed = receipt.message
                     val qid = receipt.queueId
@@ -651,14 +710,29 @@ class AppStore(context: Context) {
                     }
                     scheduleReplySyncFallback(resolvedThreadId, nowMs)
                 } catch (e: Throwable) {
+                    val errMsg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "网络异常，发送失败"
                     pendingThinkingThreads = pendingThinkingThreads - threadId
                     removeMessage(threadId, optimistic.id)
-                    bannerError = e.localizedMessage ?: "发送失败"
+                    recordFailedSend(
+                        FailedSendItem(
+                            sendId = sendId,
+                            target = target,
+                            threadId = threadId,
+                            text = text,
+                            attachments = attachments,
+                            replyToId = replyToId,
+                            mentions = mentions,
+                            errorMessage = errMsg,
+                            createdAt = nowMs,
+                        )
+                    )
+                    bannerError = "消息发送失败：$errMsg"
                 }
             }
             is ChatTarget.Group -> {
                 val group = groups.firstOrNull { it.id == target.groupId } ?: return
                 val threadId = group.threadId
+                dismissFailedSend(threadId, sendId)
                 val optimistic = WireMessage(
                     id = "optimistic-$sendId",
                     role = "user",
@@ -671,7 +745,16 @@ class AppStore(context: Context) {
                 appendOrReplaceMessage(threadId, optimistic)
                 pendingThinkingThreads = pendingThinkingThreads + threadId
                 try {
-                    val receipt = client.sendGroupMessage(group.id, threadId, fullText, sendId, replyToId, mentions)
+                    val receipt = executeSendWithFailover { activeClient ->
+                        activeClient.sendGroupMessage(
+                            groupId = group.id,
+                            threadId = threadId,
+                            text = fullText,
+                            sendId = sendId,
+                            replyToId = replyToId,
+                            mentions = mentions?.takeIf { it.isNotEmpty() },
+                        )
+                    }
                     val resolvedThreadId = receipt.threadId ?: threadId
                     val confirmed = receipt.message
                     val qid = receipt.queueId
@@ -695,11 +778,94 @@ class AppStore(context: Context) {
                     }
                     scheduleReplySyncFallback(resolvedThreadId, nowMs)
                 } catch (e: Throwable) {
+                    val errMsg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "网络异常，发送失败"
                     pendingThinkingThreads = pendingThinkingThreads - threadId
                     removeMessage(threadId, optimistic.id)
-                    bannerError = e.localizedMessage ?: "发送失败"
+                    recordFailedSend(
+                        FailedSendItem(
+                            sendId = sendId,
+                            target = target,
+                            threadId = threadId,
+                            text = text,
+                            attachments = attachments,
+                            replyToId = replyToId,
+                            mentions = mentions,
+                            errorMessage = errMsg,
+                            createdAt = nowMs,
+                        )
+                    )
+                    bannerError = "消息发送失败：$errMsg"
                 }
             }
+        }
+    }
+
+    /** 幂等发送 + 自动瞬断重试 + 多线路故障自动切换（沿用同一 sendId 杜绝丢消息或重复消息）。 */
+    private suspend fun executeSendWithFailover(
+        operation: suspend (APIClient) -> SendMessageReceipt,
+    ): SendMessageReceipt {
+        val initialClient = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接到服务器")
+        return try {
+            operation(initialClient)
+        } catch (firstError: Throwable) {
+            if (!isRetryableSendError(firstError)) throw firstError
+            // 第 1 次重试：350ms 后快速重连，克服锁屏/后台恢复 TCP keep-alive 复位
+            delay(350L)
+            try {
+                operation(apiClient ?: initialClient)
+            } catch (secondError: Throwable) {
+                if (!isRetryableSendError(secondError)) throw secondError
+                // 第 2 次重试：若配置了多条候选线路（局域网 / Tailscale / 公网），自动竞速切换到可达线路再发
+                val profile = activeProfile
+                val token = profile?.let { vault.loadToken(it.id) }
+                if (profile != null && !token.isNullOrEmpty() && profile.allCandidateUrls.size > 1) {
+                    val switched = APIClient.selectReachableUrl(profile.allCandidateUrls)
+                    if (!switched.isNullOrEmpty()) {
+                        val nextClient = APIClient(switched, token)
+                        apiClient = nextClient
+                        activeEndpointUrl = switched
+                        activeEndpointRttMs = nextClient.measureHealthRttMs()
+                        startEventStreamLoop()
+                        return operation(nextClient)
+                    }
+                }
+                delay(600L)
+                operation(apiClient ?: initialClient)
+            }
+        }
+    }
+
+    private fun isRetryableSendError(error: Throwable): Boolean = when (error) {
+        is OpenMausBotApiException.Network -> true
+        is OpenMausBotApiException.ServerError -> error.status >= 500 || error.status == 408 || error.status == 429
+        is OpenMausBotApiException -> false
+        else -> true
+    }
+
+    private fun recordFailedSend(item: FailedSendItem) {
+        val current = failedSendsByThread[item.threadId].orEmpty().filterNot { it.sendId == item.sendId }
+        failedSendsByThread = failedSendsByThread + (item.threadId to (current + item))
+    }
+
+    suspend fun retryFailedSend(threadId: String, sendId: String) {
+        val item = failedSendsByThread[threadId]?.firstOrNull { it.sendId == sendId } ?: return
+        sendMessage(
+            target = item.target,
+            text = item.text,
+            attachments = item.attachments,
+            replyToId = item.replyToId,
+            mentions = item.mentions,
+            existingSendId = item.sendId,
+        )
+    }
+
+    fun dismissFailedSend(threadId: String, sendId: String) {
+        val current = failedSendsByThread[threadId] ?: return
+        val next = current.filterNot { it.sendId == sendId }
+        failedSendsByThread = if (next.isEmpty()) {
+            failedSendsByThread - threadId
+        } else {
+            failedSendsByThread + (threadId to next)
         }
     }
 
@@ -1035,6 +1201,140 @@ class AppStore(context: Context) {
         val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
         client.disconnectConnector(slug, accountId)
         loadConnectors(fresh = true)
+    }
+
+    // MARK: - Bot 屏幕、工作位置与云电脑管理
+
+    suspend fun loadServerComputerConfig() {
+        val client = apiClient ?: return
+        runCatching { client.fetchServerComputerConfig() }.getOrNull()?.let {
+            serverComputerConfig = it
+        }
+    }
+
+    fun computerPlaceShortLabel(bot: WireBot): String = when (bot.computer) {
+        null, "" -> "自动"
+        "cloud" -> if (bot.cloudBackend == "vps") "VPS 云电脑" else "云端桌面"
+        "vm" -> "私有桌面"
+        "local" -> "这台 Mac"
+        "browser" -> "浏览器"
+        "off" -> "关闭"
+        else -> bot.computer
+    }
+
+    suspend fun updateBotComputer(
+        botId: String,
+        computer: String? = null,
+        clearComputer: Boolean = false,
+        cloudBackend: String? = null,
+        browser: Boolean? = null,
+        acknowledgeLocalAuto: Boolean? = null,
+    ) {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        client.patchBotComputer(
+            botId = botId,
+            computer = computer,
+            clearComputer = clearComputer,
+            cloudBackend = cloudBackend,
+            browser = browser,
+            acknowledgeLocalAuto = acknowledgeLocalAuto,
+        )?.let { updated ->
+            bots = bots.map { if (it.id == updated.id) updated else it }
+        }
+    }
+
+    suspend fun fetchBotComputerStatus(botId: String, threadId: String): BotComputerStatus {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.fetchBotComputerStatus(botId, threadId)
+    }
+
+    suspend fun fetchBotLocalVmStatus(botId: String, threadId: String): LocalVmStatus {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.fetchBotLocalVmStatus(botId, threadId)
+    }
+
+    suspend fun fetchBotComputerControl(botId: String, threadId: String): BotComputerControlSnapshot {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.fetchBotComputerControl(botId, threadId)
+    }
+
+    suspend fun setBotComputerControl(
+        botId: String,
+        threadId: String,
+        action: String,
+        controlLeaseId: String? = null,
+        target: String? = null,
+    ): BotComputerControlSnapshot {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.postBotComputerControl(botId, threadId, action, controlLeaseId, target)
+    }
+
+    suspend fun captureBotComputerScreenshot(botId: String, threadId: String): Bitmap? {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val res = client.captureBotComputerScreenshot(botId, threadId)
+        val raw = res.png?.takeIf { it.isNotEmpty() } ?: return null
+        return decodeBase64Bitmap(raw)
+    }
+
+    suspend fun captureBotLocalVmScreenshot(botId: String, threadId: String): Bitmap? {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val res = client.captureBotLocalVmScreenshot(botId, threadId)
+        val raw = res.image?.takeIf { it.isNotEmpty() } ?: return null
+        return decodeBase64Bitmap(raw)
+    }
+
+    suspend fun runBotComputerAction(botId: String, action: String): BotComputerStatus {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.runBotComputerAction(botId, action)
+    }
+
+    suspend fun joinBotComputerUrl(botId: String, threadId: String): String? {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val res = client.joinBotComputer(botId, threadId)
+        val raw = res.joinUrl?.takeIf { it.isNotEmpty() } ?: return null
+        return client.resolveAbsoluteUrl(raw)
+    }
+
+    suspend fun runBotLocalVmAction(botId: String, action: String, sharedMode: Boolean): LocalVmStatus {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.runBotLocalVmAction(botId, action, sharedMode)
+    }
+
+    suspend fun fetchBotComputersOverview(): BotComputersPayload {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.fetchBotComputersOverview()
+    }
+
+    suspend fun fetchManagedBoats(): ManagedBoatsPayload {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.fetchManagedBoats()
+    }
+
+    suspend fun sleepManagedBoat(boxId: String) {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        client.sleepManagedBoat(boxId)
+    }
+
+    suspend fun fetchManagedVps(): ManagedVpsPayload {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.fetchManagedVps()
+    }
+
+    suspend fun fetchLocalVmInventory(): LocalVmInventoryPayload {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        return client.fetchLocalVmInventory()
+    }
+
+    private suspend fun decodeBase64Bitmap(raw: String): Bitmap? = withContext(Dispatchers.Default) {
+        val pure = if (raw.startsWith("data:") && raw.contains(",")) {
+            raw.substringAfter(",")
+        } else {
+            raw
+        }
+        runCatching {
+            val bytes = Base64.decode(pure, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
     }
 
     // MARK: - 带鉴权图片缓存与语音播放

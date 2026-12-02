@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -49,14 +51,18 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -102,12 +108,14 @@ import dev.openmausbot.android.core.text.AttachmentMarkup
 import dev.openmausbot.android.core.text.ParsedInlineAttachment
 import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.state.ChatTarget
+import dev.openmausbot.android.state.FailedSendItem
 import dev.openmausbot.android.state.PendingQueuedMessage
 import dev.openmausbot.android.state.SpeechDictationController
 import dev.openmausbot.android.ui.components.AuthenticatedImage
 import dev.openmausbot.android.ui.components.BotMascotAvatar
 import dev.openmausbot.android.ui.components.MarkdownContent
 import dev.openmausbot.android.ui.components.RoomAvatar
+import dev.openmausbot.android.ui.sheets.ComputerSheetTab
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
 import kotlinx.coroutines.Dispatchers
@@ -159,6 +167,7 @@ fun ChatConversationScreen(
     onBack: () -> Unit,
     onOpenRoomSettings: (String) -> Unit,
     onOpenBotModel: (String) -> Unit,
+    onOpenBotComputer: (String?, ComputerSheetTab) -> Unit,
 ) {
     val c = LocalGrokColors.current
     val context = LocalContext.current
@@ -355,6 +364,7 @@ fun ChatConversationScreen(
     }
 
     val pendingQueued = store.pendingQueuedByThread[threadId].orEmpty()
+    val failedSends = store.failedSendsByThread[threadId].orEmpty()
 
     var isPinnedToBottom by remember(threadId) { mutableStateOf(true) }
     var unreadBelowCount by remember(threadId) { mutableIntStateOf(0) }
@@ -412,7 +422,7 @@ fun ChatConversationScreen(
         store.markRead(target)
     }
 
-    LaunchedEffect(feed.entries.size, shouldShowWorkingRow, store.liveRevision) {
+    LaunchedEffect(feed.entries.size, shouldShowWorkingRow, failedSends.size, store.liveRevision) {
         if (!isPinnedToBottom) return@LaunchedEffect
         val total = listState.layoutInfo.totalItemsCount
         if (total > 0) {
@@ -473,6 +483,43 @@ fun ChatConversationScreen(
                         .statusBarsPadding()
                         .height(62.dp),
                 )
+            }
+
+            store.bannerError?.takeIf { it.isNotEmpty() }?.let { err ->
+                item(key = "chat-error-banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.danger.copy(alpha = 0.11f))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = c.danger,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = err,
+                            fontSize = 12.5.sp,
+                            color = c.danger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭报错",
+                            tint = c.danger.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { store.bannerError = null },
+                        )
+                    }
+                }
             }
 
             if (store.hasMoreByThread[threadId] == true) {
@@ -589,6 +636,32 @@ fun ChatConversationScreen(
                 }
             }
 
+            if (failedSends.isNotEmpty()) {
+                items(failedSends, key = { "failed-${it.sendId}" }) { failed ->
+                    FailedSendBubbleRow(
+                        item = failed,
+                        maxBubbleWidth = maxBubbleWidth,
+                        onRetry = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { store.retryFailedSend(threadId, failed.sendId) }
+                        },
+                        onEdit = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (failed.text.isNotEmpty()) {
+                                draftText = if (draftText.isEmpty()) failed.text else "${failed.text}\n$draftText"
+                            }
+                            if (failed.attachments.isNotEmpty()) {
+                                pendingAttachments = pendingAttachments + failed.attachments
+                            }
+                            store.dismissFailedSend(threadId, failed.sendId)
+                        },
+                        onDelete = {
+                            store.dismissFailedSend(threadId, failed.sendId)
+                        },
+                    )
+                }
+            }
+
             item(key = "bottom-anchor") {
                 Spacer(
                     modifier = Modifier
@@ -598,7 +671,7 @@ fun ChatConversationScreen(
             }
         }
 
-        // 顶部悬浮液态毛玻璃三件套
+        // 顶部悬浮液态毛玻璃栏（左返回 + 中标题胶囊 + 右云电脑按钮与更多按钮）
         TopFloatingChatHeader(
             store = store,
             group = group,
@@ -610,6 +683,14 @@ fun ChatConversationScreen(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 if (group != null) onOpenRoomSettings(group.id)
                 else if (bot != null) onOpenBotModel(bot.id)
+            },
+            onComputerTap = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (bot != null) {
+                    onOpenBotComputer(bot.id, ComputerSheetTab.SCREEN)
+                } else {
+                    onOpenBotComputer(groupMembers.firstOrNull()?.id, ComputerSheetTab.FLEET)
+                }
             },
             onTrailingTap = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1069,6 +1150,7 @@ private fun TopFloatingChatHeader(
     otherUnreadCount: Int,
     onBack: () -> Unit,
     onCenterTap: () -> Unit,
+    onComputerTap: () -> Unit,
     onTrailingTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1144,11 +1226,14 @@ private fun TopFloatingChatHeader(
             }
         }
 
-        // 中间悬浮标题胶囊
+        // 中间悬浮标题胶囊（为右侧双毛玻璃圆钮留足空间）
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = if (otherUnreadCount > 0) 92.dp else 64.dp)
+                .padding(
+                    start = if (otherUnreadCount > 0) 90.dp else 56.dp,
+                    end = 104.dp,
+                )
                 .height(44.dp)
                 .grokFloatingGlass(CircleShape)
                 .clickable(onClick = onCenterTap)
@@ -1222,21 +1307,40 @@ private fun TopFloatingChatHeader(
             }
         }
 
-        // 右上 `···` 独立圆形毛玻璃按钮
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .size(44.dp)
-                .grokFloatingGlass(CircleShape)
-                .clickable(onClick = onTrailingTap),
-            contentAlignment = Alignment.Center,
+        // 右上：Bot 屏幕与云电脑管理按钮 + `···` 按钮（对齐电脑版窗口入口）
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreHoriz,
-                contentDescription = if (group != null) "群聊设置" else "切换模型与速度",
-                tint = c.primaryInk,
-                modifier = Modifier.size(21.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .grokFloatingGlass(CircleShape)
+                    .clickable(onClick = onComputerTap),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DesktopWindows,
+                    contentDescription = if (group != null) "云电脑与工作位置" else "屏幕与云电脑",
+                    tint = c.primaryInk,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .grokFloatingGlass(CircleShape)
+                    .clickable(onClick = onTrailingTap),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = if (group != null) "群聊设置" else "切换模型与速度",
+                    tint = c.primaryInk,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
         }
     }
 }
@@ -1734,6 +1838,106 @@ private fun QuoteBanner(
                 color = if (insideUserBubble) Color.White.copy(alpha = 0.75f) else c.secondaryInk,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FailedSendBubbleRow(
+    item: FailedSendItem,
+    maxBubbleWidth: Dp,
+    onRetry: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = LocalGrokColors.current
+    val displayText = item.text.trim().ifEmpty {
+        if (item.attachments.isNotEmpty()) "[图片附件 ×${item.attachments.size}]" else "(空消息)"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Error,
+                contentDescription = "发送失败，点击重发",
+                tint = c.danger,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable(onClick = onRetry),
+            )
+            Box(
+                modifier = Modifier
+                    .widthIn(max = maxBubbleWidth)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(c.userBubble.copy(alpha = 0.74f))
+                    .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = displayText,
+                    fontSize = 15.5.sp,
+                    lineHeight = 22.sp,
+                    color = c.userBubbleText,
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(end = 2.dp),
+        ) {
+            Text(
+                text = "未发出：${item.errorMessage}",
+                fontSize = 11.5.sp,
+                color = c.danger,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(c.accent.copy(alpha = 0.14f))
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    tint = c.accent,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = "重发",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.accent,
+                )
+            }
+            Text(
+                text = "编辑",
+                fontSize = 12.sp,
+                color = c.secondaryInk,
+                modifier = Modifier.clickable(onClick = onEdit),
+            )
+            Text(
+                text = "删除",
+                fontSize = 12.sp,
+                color = c.tertiaryInk,
+                modifier = Modifier.clickable(onClick = onDelete),
             )
         }
     }

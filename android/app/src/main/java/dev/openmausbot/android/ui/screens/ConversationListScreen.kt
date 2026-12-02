@@ -127,6 +127,7 @@ fun ConversationListScreen(
     onOpenConnectedApps: () -> Unit,
     onOpenRoomSettings: (String) -> Unit,
     onOpenBotModel: (String) -> Unit,
+    onOpenBotComputer: (String) -> Unit,
 ) {
     val c = LocalGrokColors.current
     val haptic = LocalHapticFeedback.current
@@ -254,6 +255,7 @@ fun ConversationListScreen(
                                 onOpenChat(ChatTarget.Bot(heroBot.id))
                             },
                             onOpenModel = { onOpenBotModel(heroBot.id) },
+                            onOpenComputer = { onOpenBotComputer(heroBot.id) },
                             onMarkRead = { scope.launch { store.markRead(ChatTarget.Bot(heroBot.id)) } },
                         )
                     }
@@ -297,6 +299,7 @@ fun ConversationListScreen(
                             },
                             onOpenRoomSettings = onOpenRoomSettings,
                             onOpenBotModel = onOpenBotModel,
+                            onOpenBotComputer = onOpenBotComputer,
                             onSetHero = { botId -> scope.launch { store.setHeroBot(botId) } },
                             onMarkRead = { target -> scope.launch { store.markRead(target) } },
                         )
@@ -556,6 +559,7 @@ private fun HeroBotSection(
     store: AppStore,
     onClick: () -> Unit,
     onOpenModel: () -> Unit,
+    onOpenComputer: () -> Unit,
     onMarkRead: () -> Unit,
 ) {
     val c = LocalGrokColors.current
@@ -645,6 +649,13 @@ private fun HeroBotSection(
                     onOpenModel()
                 },
             )
+            DropdownMenuItem(
+                text = { Text("屏幕与云电脑") },
+                onClick = {
+                    showMenu = false
+                    onOpenComputer()
+                },
+            )
         }
     }
 }
@@ -658,6 +669,7 @@ private fun FeedRowItem(
     onClick: () -> Unit,
     onOpenRoomSettings: (String) -> Unit,
     onOpenBotModel: (String) -> Unit,
+    onOpenBotComputer: (String) -> Unit,
     onSetHero: (String) -> Unit,
     onMarkRead: (ChatTarget) -> Unit,
 ) {
@@ -822,6 +834,13 @@ private fun FeedRowItem(
                         onClick = {
                             showMenu = false
                             onOpenBotModel(item.bot.id)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("屏幕与云电脑") },
+                        onClick = {
+                            showMenu = false
+                            onOpenBotComputer(item.bot.id)
                         },
                     )
                     DropdownMenuItem(

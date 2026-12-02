@@ -28,7 +28,9 @@ import dev.openmausbot.android.ui.chat.ChatConversationScreen
 import dev.openmausbot.android.ui.screens.ConversationListScreen
 import dev.openmausbot.android.ui.screens.PairingFlowScreen
 import dev.openmausbot.android.ui.sheets.AppSettingsSheet
+import dev.openmausbot.android.ui.sheets.BotComputerSheet
 import dev.openmausbot.android.ui.sheets.BotModelSheet
+import dev.openmausbot.android.ui.sheets.ComputerSheetTab
 import dev.openmausbot.android.ui.sheets.ConnectedAppsSheet
 import dev.openmausbot.android.ui.sheets.CreateBotSheet
 import dev.openmausbot.android.ui.sheets.NewGroupSheet
@@ -113,6 +115,7 @@ private fun OpenMausBotRoot(store: AppStore) {
     var showConnectedApps by remember { mutableStateOf(false) }
     var roomSettingsGroupId by remember { mutableStateOf<String?>(null) }
     var modelSheetBotId by remember { mutableStateOf<String?>(null) }
+    var computerSheetTarget by remember { mutableStateOf<Pair<String?, ComputerSheetTab>?>(null) }
 
     BackHandler(enabled = activeChat != null) {
         activeChat = null
@@ -139,6 +142,7 @@ private fun OpenMausBotRoot(store: AppStore) {
                 onOpenConnectedApps = { showConnectedApps = true },
                 onOpenRoomSettings = { roomSettingsGroupId = it },
                 onOpenBotModel = { modelSheetBotId = it },
+                onOpenBotComputer = { bid -> computerSheetTarget = bid to ComputerSheetTab.SCREEN },
             )
         } else {
             ChatConversationScreen(
@@ -147,12 +151,20 @@ private fun OpenMausBotRoot(store: AppStore) {
                 onBack = { activeChat = null },
                 onOpenRoomSettings = { roomSettingsGroupId = it },
                 onOpenBotModel = { modelSheetBotId = it },
+                onOpenBotComputer = { bid, tab -> computerSheetTarget = bid to tab },
             )
         }
     }
 
     if (showSettings) {
-        AppSettingsSheet(store = store, onDismiss = { showSettings = false })
+        AppSettingsSheet(
+            store = store,
+            onDismiss = { showSettings = false },
+            onOpenBotComputer = { bid, tab ->
+                showSettings = false
+                computerSheetTarget = bid to tab
+            },
+        )
     }
     if (showCreateBot) {
         CreateBotSheet(
@@ -190,6 +202,10 @@ private fun OpenMausBotRoot(store: AppStore) {
                 roomSettingsGroupId = null
                 modelSheetBotId = bid
             },
+            onOpenBotComputer = { bid ->
+                roomSettingsGroupId = null
+                computerSheetTarget = bid to ComputerSheetTab.SCREEN
+            },
         )
     }
     modelSheetBotId?.let { bid ->
@@ -197,6 +213,14 @@ private fun OpenMausBotRoot(store: AppStore) {
             store = store,
             botId = bid,
             onDismiss = { modelSheetBotId = null },
+        )
+    }
+    computerSheetTarget?.let { (bid, tab) ->
+        BotComputerSheet(
+            store = store,
+            initialBotId = bid,
+            initialTab = tab,
+            onDismiss = { computerSheetTarget = null },
         )
     }
 }
