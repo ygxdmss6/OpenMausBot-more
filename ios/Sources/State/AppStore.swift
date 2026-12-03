@@ -369,6 +369,13 @@ final class AppStore {
                 hidden: old.hidden,
                 section: old.section,
                 voice: old.voice,
+                computer: old.computer,
+                cloudBackend: old.cloudBackend,
+                browser: old.browser,
+                browserProfile: old.browserProfile,
+                mcpServers: old.mcpServers,
+                approvalMode: old.approvalMode,
+                autoStartVps: old.autoStartVps,
                 modelSelection: selection,
                 tasks: old.tasks,
                 messages: old.messages,
@@ -626,7 +633,7 @@ final class AppStore {
             try await refreshSnapshot()
             startEventStreamLoop()
             Task { await self.loadInstances() }
-            Task { await self.loadServerComputerConfig() }
+            Task { await self.loadBrowserIsolationState() }
         } catch let error as OpenMausBotAPIError {
             if case .unauthorized(let msg) = error {
                 bannerError = msg
@@ -1371,13 +1378,76 @@ final class AppStore {
         }
     }
 
+    /// 并发刷新原生浏览器资料列表（`/api/config`）与真实 Chrome 资料驻留 MCP 列表（`/api/mcp/servers`）。
+    func loadBrowserIsolationState() async {
+        guard let client = apiClient else { return }
+        async let cfgTask = try? client.fetchServerComputerConfig()
+        async let mcpTask = try? client.fetchMCPServers()
+        if let cfg = await cfgTask {
+            serverComputerConfig = cfg
+        }
+        if let servers = await mcpTask {
+            mcpServers = servers
+        }
+    }
+
+    /// OpenMausBot 服务端已配置的原生命名浏览器资料（轨道一）。
+    var browserProfiles: [WireBrowserProfile] {
+        serverComputerConfig?.browserProfiles ?? []
+    }
+
+    /// 本机已注册的全部「真实 Chrome 资料驻留」MCP 槽位（轨道二）。
+    var chromeHomeServers: [MCPServerSummary] {
+        mcpServers.filter(\.isChromeHomeBridge)
+    }
+
+    /// 当前共用物理 Mac 桌面的 Bot 数量（超过 1 个时可能互相抢鼠标）。
+    var localMacBotsCount: Int {
+        bots.filter { $0.computer == "local" }.count
+    }
+
+    /// 从现有 Chrome 驻留槽提取本机 Python 命令与脚本绝对路径，用于手机端一键扩建新资料槽。
+    var chromeHomeTemplate: (command: String, scriptPath: String)? {
+        for srv in chromeHomeServers {
+            if let cmd = srv.command, !cmd.isEmpty,
+               let scriptPath = srv.chromeHomeScriptPath, !scriptPath.isEmpty {
+                return (cmd, scriptPath)
+            }
+        }
+        return nil
+    }
+
+    func chromeHomeDisplayLabel(for bot: WireBot) -> String {
+        guard let mcpName = bot.chromeHomeMcpName else { return "" }
+        if let matched = chromeHomeServers.first(where: { $0.name == mcpName }) {
+            return matched.chromeHomeLabel
+        }
+        if mcpName.hasPrefix("chrome_home_") {
+            return String(mcpName.dropFirst("chrome_home_".count))
+        }
+        return mcpName
+    }
+
+    func nativeBrowserProfileName(for bot: WireBot) -> String {
+        guard let pid = bot.browserProfile, !pid.isEmpty else { return "默认独立槽" }
+        return browserProfiles.first(where: { $0.id == pid })?.name ?? pid
+    }
+
     func computerPlaceShortLabel(for bot: WireBot) -> String {
+        if bot.isUsingRealChromeHome && bot.computer != "local" {
+            let label = chromeHomeDisplayLabel(for: bot)
+            return label.isEmpty ? "Chrome 驻留" : "Chrome · \(label)"
+        }
         switch bot.computer {
         case nil: return "自动"
         case "cloud": return bot.cloudBackend == "vps" ? "VPS 云电脑" : "云端桌面"
         case "vm": return "私有桌面"
         case "local": return "这台 Mac"
-        case "browser": return "浏览器"
+        case "browser":
+            if let pid = bot.browserProfile, !pid.isEmpty {
+                return "浏览器 · \(nativeBrowserProfileName(for: bot))"
+            }
+            return "浏览器"
         case "off": return "关闭"
         default: return bot.computer ?? "自动"
         }
@@ -1389,6 +1459,10 @@ final class AppStore {
         clearComputer: Bool = false,
         cloudBackend: String? = nil,
         browser: Bool? = nil,
+        browserProfile: String? = nil,
+        clearBrowserProfile: Bool = false,
+        mcpServers: [String]? = nil,
+        clearMcpServers: Bool = false,
         acknowledgeLocalAuto: Bool? = nil
     ) async throws {
         guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
@@ -1398,6 +1472,10 @@ final class AppStore {
             clearComputer: clearComputer,
             cloudBackend: cloudBackend,
             browser: browser,
+            browserProfile: browserProfile,
+            clearBrowserProfile: clearBrowserProfile,
+            mcpServers: mcpServers,
+            clearMcpServers: clearMcpServers,
             acknowledgeLocalAuto: acknowledgeLocalAuto
         ) {
             if let idx = bots.firstIndex(where: { $0.id == updated.id }) {
@@ -1405,6 +1483,106 @@ final class AppStore {
             }
         }
         Haptics.success()
+    }
+
+    /// 轨道一：将 Bot 绑定到指定原生多资料浏览器槽（传 `nil` 表示默认独立槽），自动脱离物理 Mac 鼠标。
+    func assignBotToNativeBrowserProfile(botId: String, profileId: String?) async throws {
+        let cleaned = profileId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await updateBotComputer(
+            botId: botId,
+            computer: "browser",
+            browser: true,
+            browserProfile: (cleaned?.isEmpty == false) ? cleaned : nil,
+            clearBrowserProfile: cleaned == nil || cleaned?.isEmpty == true
+        )
+    }
+
+    /// 轨道二：将 Bot 住进指定「真实 Chrome 资料驻留」MCP 槽位，默认同时关闭物理鼠标控制（`computer: "off"`）。
+    func assignBotToChromeHome(
+        botId: String,
+        mcpServerName: String,
+        disablePhysicalMouse: Bool = true
+    ) async throws {
+        let existingMcps = bots.first(where: { $0.id == botId })?.mcpServers ?? []
+        var kept = existingMcps.filter { !$0.hasPrefix("chrome_home_") }
+        if !kept.contains(mcpServerName) {
+            kept.append(mcpServerName)
+        }
+        try await updateBotComputer(
+            botId: botId,
+            computer: disablePhysicalMouse ? "off" : nil,
+            mcpServers: kept
+        )
+    }
+
+    /// 解除 Bot 的真实 Chrome 资料驻留绑定，并按需恢复工作位置（`nil` 切回「自动」）。
+    func releaseBotFromChromeHome(botId: String, restoreComputer: String? = nil) async throws {
+        let existingMcps = bots.first(where: { $0.id == botId })?.mcpServers ?? []
+        let remaining = existingMcps.filter { !$0.hasPrefix("chrome_home_") }
+        try await updateBotComputer(
+            botId: botId,
+            computer: restoreComputer,
+            clearComputer: restoreComputer == nil,
+            mcpServers: remaining.isEmpty ? nil : remaining,
+            clearMcpServers: remaining.isEmpty
+        )
+    }
+
+    /// 手机端基于本机已有模板快速新增一个新的真实 Chrome 资料驻留槽（自动分配 9321+ 空闲端口）。
+    @discardableResult
+    func createChromeHomeSlotFromMobile(slotRaw: String, label: String, preferredPort: Int? = nil) async throws -> MCPServerSummary {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        guard let template = chromeHomeTemplate else {
+            throw OpenMausBotAPIError.serverError(
+                status: 400,
+                message: "请先在 Mac 上双击仓库中的 scripts/start-chrome-bot-homes.command 初始化首个 Chrome 资料槽，之后即可在手机端直接新增槽位。"
+            )
+        }
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowedChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_-")
+        let lowered = slotRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filteredScalars: [Character] = lowered.unicodeScalars.map {
+            allowedChars.contains($0) ? Character($0) : Character("_")
+        }
+        var slotId = String(filteredScalars).trimmingCharacters(in: CharacterSet(charactersIn: "_-"))
+        if slotId.isEmpty {
+            slotId = "slot_\(Int(Date().timeIntervalSince1970) % 100000)"
+        }
+        if let first = slotId.first, !first.isLetter && !first.isNumber {
+            slotId = "s\(slotId)"
+        }
+        slotId = String(slotId.prefix(20))
+
+        let mcpName = "chrome_home_\(slotId)"
+        let usedPorts = Set(chromeHomeServers.compactMap(\.chromeHomePort))
+        let chosenPort: Int
+        if let preferredPort, preferredPort >= 1024, preferredPort <= 65535, !usedPorts.contains(preferredPort) {
+            chosenPort = preferredPort
+        } else {
+            chosenPort = (9321...9399).first(where: { !usedPorts.contains($0) }) ?? 9321
+        }
+
+        let displayLabel = cleanLabel.isEmpty ? slotId : cleanLabel
+        let args = [
+            template.scriptPath,
+            "--slot", slotId,
+            "--port", "\(chosenPort)",
+            "--label", displayLabel,
+        ]
+        let updated = try await client.createMCPServer(name: mcpName, command: template.command, args: args, enabled: true)
+        mcpServers = updated
+        Haptics.success()
+        if let created = updated.first(where: { $0.name == mcpName }) {
+            return created
+        }
+        return MCPServerSummary(name: mcpName, command: template.command, args: args, enabled: true)
+    }
+
+    func deleteChromeHomeSlot(name: String) async throws {
+        guard let client = apiClient else { throw OpenMausBotAPIError.unauthorized("尚未连接服务器") }
+        let updated = try await client.deleteMCPServer(name: name)
+        mcpServers = updated
+        Haptics.light()
     }
 
     func fetchBotComputerStatus(botId: String, threadId: String) async throws -> BotComputerStatus {

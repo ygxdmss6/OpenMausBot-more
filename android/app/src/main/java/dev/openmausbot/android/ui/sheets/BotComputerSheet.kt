@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowForward
@@ -49,17 +51,22 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WebAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -215,6 +222,12 @@ fun BotComputerSheet(
     var boatsPayload by remember { mutableStateOf<ManagedBoatsPayload?>(null) }
     var vpsPayload by remember { mutableStateOf<ManagedVpsPayload?>(null) }
     var localVmInventory by remember { mutableStateOf<LocalVmInventoryPayload?>(null) }
+
+    // 真实 Chrome 资料驻留新增槽位弹窗
+    var showCreateChromeSlotDialog by remember { mutableStateOf(false) }
+    var draftChromeSlotLabel by remember { mutableStateOf("") }
+    var draftChromeSlotId by remember { mutableStateOf("") }
+    var draftChromeSlotAutoBind by remember { mutableStateOf(true) }
 
     DisposableEffect(Unit) {
         store.setLiveScreensEnabled(true)
@@ -523,6 +536,79 @@ fun BotComputerSheet(
         }
     }
 
+    suspend fun bindBotToChromeHome(mcpName: String, label: String) {
+        val targetBot = bot ?: return
+        actionBusyLabel = "正在让 ${targetBot.name} 住进专属 Chrome…"
+        errorMessage = null
+        infoMessage = null
+        try {
+            store.assignBotToChromeHome(botId = targetBot.id, mcpServerName = mcpName, disablePhysicalMouse = true)
+            previewBitmap = null
+            previewBadge = null
+            infoMessage = "已将 ${targetBot.name} 住进「$label」，物理鼠标已自动关闭（零抢鼠标）"
+            reloadBotComputerState(alsoCapture = false)
+        } catch (e: Throwable) {
+            errorMessage = e.localizedMessage ?: "绑定失败"
+        } finally {
+            actionBusyLabel = null
+        }
+    }
+
+    suspend fun unbindBotChromeHome() {
+        val targetBot = bot ?: return
+        actionBusyLabel = "正在解除 Chrome 驻留…"
+        errorMessage = null
+        infoMessage = null
+        try {
+            store.releaseBotFromChromeHome(botId = targetBot.id, restoreComputer = null)
+            infoMessage = "已解除 ${targetBot.name} 的 Chrome 资料驻留，工作位置已切回「自动」"
+            reloadBotComputerState(alsoCapture = false)
+        } catch (e: Throwable) {
+            errorMessage = e.localizedMessage ?: "解绑失败"
+        } finally {
+            actionBusyLabel = null
+        }
+    }
+
+    suspend fun bindBotToNativeBrowserProfile(profileId: String?, displayName: String) {
+        val targetBot = bot ?: return
+        actionBusyLabel = "正在切换内置浏览器资料…"
+        errorMessage = null
+        infoMessage = null
+        try {
+            store.assignBotToNativeBrowserProfile(botId = targetBot.id, profileId = profileId)
+            previewBitmap = null
+            previewBadge = null
+            infoMessage = "已为 ${targetBot.name} 启用原生浏览器「$displayName」（零抢鼠标）"
+            reloadBotComputerState(alsoCapture = false)
+        } catch (e: Throwable) {
+            errorMessage = e.localizedMessage ?: "切换失败"
+        } finally {
+            actionBusyLabel = null
+        }
+    }
+
+    suspend fun createAndOptionallyBindChromeSlot(slotRaw: String, label: String, autoBind: Boolean) {
+        actionBusyLabel = "正在创建 Chrome 资料槽…"
+        errorMessage = null
+        infoMessage = null
+        try {
+            val created = store.createChromeHomeSlotFromMobile(slotRaw = slotRaw, label = label)
+            val targetBot = bot
+            if (autoBind && targetBot != null) {
+                store.assignBotToChromeHome(botId = targetBot.id, mcpServerName = created.name, disablePhysicalMouse = true)
+                infoMessage = "已新建「${created.chromeHomeLabel}」并让 ${targetBot.name} 住进此槽（零抢鼠标）"
+                reloadBotComputerState(alsoCapture = false)
+            } else {
+                infoMessage = "已新建 Chrome 资料槽「${created.chromeHomeLabel}」"
+            }
+        } catch (e: Throwable) {
+            errorMessage = e.localizedMessage ?: "创建失败"
+        } finally {
+            actionBusyLabel = null
+        }
+    }
+
     suspend fun runCloudAction(action: String, busyText: String, doneText: String, captureAfter: Boolean) {
         val targetBot = bot ?: return
         actionBusyLabel = busyText
@@ -620,7 +706,7 @@ fun BotComputerSheet(
             val first = store.heroBot ?: store.bots.firstOrNull()
             if (first != null) selectedBotId = first.id
         }
-        store.loadServerComputerConfig()
+        store.loadBrowserIsolationState()
         when (activeTab) {
             ComputerSheetTab.SCREEN -> reloadBotComputerState(alsoCapture = true)
             ComputerSheetTab.BROWSER -> Unit
@@ -751,6 +837,7 @@ fun BotComputerSheet(
                         .size(34.dp)
                         .grokLiquidInteractive(freeDrag = true) {
                             scope.launch {
+                                store.loadBrowserIsolationState()
                                 when (activeTab) {
                                     ComputerSheetTab.SCREEN -> reloadBotComputerState(alsoCapture = true)
                                     ComputerSheetTab.BROWSER -> browserStreamNonce++
@@ -889,8 +976,14 @@ fun BotComputerSheet(
                                             Text("Mac 实时桌面", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.primaryInk)
                                         }
                                     } else {
+                                        val badgeLabel = if (bot.isUsingRealChromeHome && bot.computer != "local") {
+                                            val lbl = store.chromeHomeDisplayLabel(bot)
+                                            if (lbl.isEmpty()) "Chrome 驻留" else "Chrome · $lbl"
+                                        } else {
+                                            surfaceBadgeText(resolvedSurface, currentCloudBackend)
+                                        }
                                         Text(
-                                            text = surfaceBadgeText(resolvedSurface, currentCloudBackend),
+                                            text = badgeLabel,
                                             fontSize = 12.sp,
                                             color = c.tertiaryInk,
                                         )
@@ -966,6 +1059,7 @@ fun BotComputerSheet(
                                             bot = bot,
                                             resolvedSurface = resolvedSurface,
                                             currentCloudBackend = currentCloudBackend,
+                                            chromeHomeLabel = store.chromeHomeDisplayLabel(bot),
                                             computerStatus = computerStatus,
                                             localVmStatus = localVmStatus,
                                             loadingStatus = loadingStatus,
@@ -1270,6 +1364,29 @@ fun BotComputerSheet(
                                     }
                                 }
                             }
+
+                            // 2.5 「防抢鼠标 · Chrome / 浏览器驻留」双轨隔离卡片
+                            ChromeHomeIsolationCard(
+                                bot = bot,
+                                store = store,
+                                actionBusy = actionBusyLabel != null,
+                                onOpenBrowserTab = { activeTab = ComputerSheetTab.BROWSER },
+                                onOpenCreateSlot = {
+                                    draftChromeSlotLabel = ""
+                                    draftChromeSlotId = ""
+                                    draftChromeSlotAutoBind = true
+                                    showCreateChromeSlotDialog = true
+                                },
+                                onBindChromeHome = { mcpName, label ->
+                                    scope.launch { bindBotToChromeHome(mcpName, label) }
+                                },
+                                onUnbindChromeHome = {
+                                    scope.launch { unbindBotChromeHome() }
+                                },
+                                onBindNativeProfile = { profileId, displayName ->
+                                    scope.launch { bindBotToNativeBrowserProfile(profileId, displayName) }
+                                },
+                            )
 
                             // 3. 「内置浏览器开关」卡片
                             val browserEnabled = bot.browser != false && (store.serverComputerConfig?.features?.browser != false)
@@ -1734,6 +1851,57 @@ fun BotComputerSheet(
                                 }
                             }
 
+                            val chromeSlotsOverview = store.chromeHomeServers
+                            if (chromeSlotsOverview.isNotEmpty()) {
+                                FleetCardSection(title = "真实 Chrome 资料驻留槽（零抢鼠标）", icon = Icons.Rounded.WebAsset) {
+                                    for (srv in chromeSlotsOverview) {
+                                        val residents = store.bots.filter { it.chromeHomeMcpName == srv.name }.map { it.name }
+                                        val portStr = srv.chromeHomePort?.let { "127.0.0.1:$it" } ?: srv.name
+                                        val resStr = if (residents.isEmpty()) "暂无住户" else "住户：${residents.joinToString("、")}"
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(srv.chromeHomeLabel, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                                                Text("$portStr · $resStr", fontSize = 12.sp, color = c.secondaryInk)
+                                            }
+                                            Text(
+                                                text = "零抢鼠标",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = c.success,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(c.success.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (store.localMacBotsCount > 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(c.warning.copy(alpha = 0.11f))
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = c.warning, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "当前有 ${store.localMacBotsCount} 个 Bot 同时共用这台 Mac 物理鼠标，点选下方网页型 Bot 可一键住进专属 Chrome 或内置浏览器。",
+                                        fontSize = 12.sp,
+                                        color = c.secondaryInk,
+                                        lineHeight = 17.sp,
+                                    )
+                                }
+                            }
+
                             FleetCardSection(title = "全部 Bot 工作位置（点选切换管理）", icon = Icons.Rounded.DesktopWindows) {
                                 val rowByBot = remember(overviewRows) {
                                     val map = LinkedHashMap<String, BotComputerRow>()
@@ -1749,7 +1917,7 @@ fun BotComputerSheet(
                                     val placeLabel = store.computerPlaceShortLabel(b)
                                     val autoResolved = row?.autoKind?.let(::localizedKind)
                                     val stateLabel = row?.let { localizedMachineState(it.state) }
-                                    val subtitle = if (autoResolved != null && b.computer.isNullOrEmpty()) {
+                                    val subtitle = if (autoResolved != null && b.computer.isNullOrEmpty() && !b.isUsingRealChromeHome) {
                                         "自动 → $autoResolved" + (stateLabel?.let { " · $it" }.orEmpty())
                                     } else {
                                         placeLabel + (stateLabel?.let { " · $it" }.orEmpty())
@@ -1771,6 +1939,18 @@ fun BotComputerSheet(
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(b.name, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
                                             Text(subtitle, fontSize = 12.sp, color = c.secondaryInk)
+                                        }
+                                        if (b.isIsolatedBrowserOnly) {
+                                            Text(
+                                                text = "零抢鼠标",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = c.success,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(c.success.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                                            )
                                         }
                                         if (b.id == bot?.id) {
                                             Text(
@@ -1911,6 +2091,60 @@ fun BotComputerSheet(
         )
     }
 
+    // 新建真实 Chrome 资料驻留槽弹窗
+    if (showCreateChromeSlotDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateChromeSlotDialog = false },
+            title = { Text("新建 Chrome 资料槽") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "基于本机已初始化的伴侣模板新建一个独立可见 Chrome 资料槽，自动分配空闲 127.0.0.1 调试端口。",
+                        fontSize = 12.sp,
+                        color = c.secondaryInk,
+                    )
+                    OutlinedTextField(
+                        value = draftChromeSlotLabel,
+                        onValueChange = { draftChromeSlotLabel = it },
+                        label = { Text("资料槽名称") },
+                        placeholder = { Text("例如 研发 Chrome / 资料A") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = draftChromeSlotId,
+                        onValueChange = { draftChromeSlotId = it },
+                        label = { Text("英文槽位 ID（可选）") },
+                        placeholder = { Text("例如 work / research") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (bot != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = draftChromeSlotAutoBind, onCheckedChange = { draftChromeSlotAutoBind = it })
+                            Text("创建后让「${bot.name}」立即住进此槽并关闭鼠标", fontSize = 12.5.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draftChromeSlotLabel.trim().isNotEmpty() && actionBusyLabel == null,
+                    onClick = {
+                        val label = draftChromeSlotLabel.trim()
+                        val slotRaw = draftChromeSlotId.trim().ifEmpty { label }
+                        val autoBind = draftChromeSlotAutoBind
+                        showCreateChromeSlotDialog = false
+                        scope.launch { createAndOptionallyBindChromeSlot(slotRaw, label, autoBind) }
+                    },
+                ) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateChromeSlotDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
     val fullBmp = fullscreenBitmap
     if (fullBmp != null) {
         FullscreenBitmapDialog(
@@ -1922,10 +2156,381 @@ fun BotComputerSheet(
 }
 
 @Composable
+private fun ChromeHomeIsolationCard(
+    bot: WireBot,
+    store: AppStore,
+    actionBusy: Boolean,
+    onOpenBrowserTab: () -> Unit,
+    onOpenCreateSlot: () -> Unit,
+    onBindChromeHome: (String, String) -> Unit,
+    onUnbindChromeHome: () -> Unit,
+    onBindNativeProfile: (String?, String) -> Unit,
+) {
+    val c = LocalGrokColors.current
+    val chromeSlots = store.chromeHomeServers
+    val nativeProfiles = store.browserProfiles
+    val isRealChromeIsolated = bot.isUsingRealChromeHome && bot.computer != "local"
+    val isNativeBrowserIsolated = bot.computer == "browser"
+    val isMouseCrowded = bot.computer == "local" && store.localMacBotsCount > 1
+
+    val badgeTitle = when {
+        isRealChromeIsolated -> "真实 Chrome · 零抢鼠标"
+        isNativeBrowserIsolated -> "内置浏览器 · 零抢鼠标"
+        isMouseCrowded -> "与 ${store.localMacBotsCount - 1} 个 Bot 共用鼠标"
+        bot.computer == "local" -> "使用物理 Mac 鼠标"
+        else -> "可按需隔离浏览器"
+    }
+    val badgeColor = when {
+        isRealChromeIsolated -> c.success
+        isNativeBrowserIsolated -> c.accent
+        bot.computer == "local" -> c.warning
+        else -> c.secondaryInk
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.cardSurface)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Shield,
+                contentDescription = null,
+                tint = if (isRealChromeIsolated) c.success else c.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "防抢鼠标 · Chrome / 浏览器驻留",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = c.primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = badgeTitle,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = badgeColor,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(badgeColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 8.dp, vertical = 3.5.dp),
+            )
+        }
+
+        if (bot.isUsingRealChromeHome && bot.computer == "local") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.warning.copy(alpha = 0.11f))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Warning, contentDescription = null, tint = c.warning, modifier = Modifier.size(16.dp))
+                Text(
+                    text = "已绑定 Chrome 资料槽，但尚未关闭物理 Mac 鼠标，可能仍会抢鼠标。",
+                    fontSize = 12.sp,
+                    color = c.secondaryInk,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "关闭鼠标",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier
+                        .grokLiquidInteractive(enabled = !actionBusy, freeDrag = false) {
+                            val boundName = bot.chromeHomeMcpName
+                            if (boundName != null) {
+                                onBindChromeHome(boundName, store.chromeHomeDisplayLabel(bot))
+                            }
+                        }
+                        .clip(CircleShape)
+                        .background(c.warning)
+                        .padding(horizontal = 10.dp, vertical = 5.5.dp),
+                )
+            }
+        } else if (isRealChromeIsolated) {
+            val boundMcp = bot.chromeHomeMcpName
+            val matched = chromeSlots.firstOrNull { it.name == boundMcp }
+            val lbl = store.chromeHomeDisplayLabel(bot)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.success.copy(alpha = 0.10f))
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("当前已住进「$lbl」", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.primaryInk)
+                    Text(
+                        text = if (matched?.chromeHomePort != null) {
+                            "专属可见 Chrome 窗口 · 端口 :${matched.chromeHomePort} · 物理鼠标已禁用"
+                        } else {
+                            "专属真实 Chrome 窗口 · 物理鼠标已禁用"
+                        },
+                        fontSize = 11.5.sp,
+                        color = c.secondaryInk,
+                    )
+                }
+                Text(
+                    text = "解除驻留",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = c.primaryInk,
+                    modifier = Modifier
+                        .grokLiquidInteractive(enabled = !actionBusy, freeDrag = false, onClick = onUnbindChromeHome)
+                        .clip(CircleShape)
+                        .background(c.raisedSurface)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        // 轨道二：真实 Chrome 资料驻留槽
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "真实 Chrome 资料槽（独立窗口 · 零抢鼠标）",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.secondaryInk,
+                    modifier = Modifier.weight(1f),
+                )
+                if (store.chromeHomeTemplate != null) {
+                    Row(
+                        modifier = Modifier
+                            .grokLiquidInteractive(enabled = !actionBusy, freeDrag = false, onClick = onOpenCreateSlot)
+                            .clip(CircleShape)
+                            .background(c.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 9.dp, vertical = 4.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.dp))
+                        Text("新增槽位", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.accent)
+                    }
+                }
+            }
+
+            if (chromeSlots.isEmpty()) {
+                Text(
+                    text = "在 Mac 上双击仓库中的 scripts/start-chrome-bot-homes.command 初始化首个真实 Chrome 资料槽后，即可在此一键把只需操控网页的 Bot 住进专属 Chrome 窗口，彻底不抢物理鼠标。",
+                    fontSize = 12.sp,
+                    color = c.tertiaryInk,
+                    lineHeight = 17.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.appBackground.copy(alpha = 0.55f))
+                        .padding(10.dp),
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    for (srv in chromeSlots) {
+                        val isCurrentSlot = bot.chromeHomeMcpName == srv.name
+                        val residents = store.bots
+                            .filter { it.chromeHomeMcpName == srv.name }
+                            .map { it.name }
+                        val portPart = srv.chromeHomePort?.let { ":$it" } ?: srv.chromeHomeSlot
+                        val residentPart = if (residents.isEmpty()) "空闲" else "住户：${residents.joinToString("、")}"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isCurrentSlot) c.success.copy(alpha = 0.08f) else c.appBackground.copy(alpha = 0.60f))
+                                .border(
+                                    width = if (isCurrentSlot) 1.2.dp else 0.7.dp,
+                                    color = if (isCurrentSlot) c.success.copy(alpha = 0.45f) else c.hairline,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isCurrentSlot) Icons.Rounded.CheckCircle else Icons.Rounded.WebAsset,
+                                contentDescription = null,
+                                tint = if (isCurrentSlot) c.success else c.secondaryInk,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = srv.chromeHomeLabel,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = c.primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "端口 $portPart · $residentPart",
+                                    fontSize = 11.5.sp,
+                                    color = c.secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = if (isCurrentSlot) "已住此槽" else "住进此槽",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCurrentSlot) c.success else Color.White,
+                                modifier = Modifier
+                                    .grokLiquidInteractive(enabled = !actionBusy, freeDrag = false) {
+                                        if (isCurrentSlot) {
+                                            onUnbindChromeHome()
+                                        } else {
+                                            onBindChromeHome(srv.name, srv.chromeHomeLabel)
+                                        }
+                                    }
+                                    .clip(CircleShape)
+                                    .background(if (isCurrentSlot) c.success.copy(alpha = 0.16f) else c.accent)
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = c.hairline.copy(alpha = 0.6f))
+
+        // 轨道一：原生内置多资料浏览器
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "原生内置浏览器资料（手机可直接点屏）",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.secondaryInk,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isNativeBrowserIsolated) {
+                    Row(
+                        modifier = Modifier
+                            .grokLiquidInteractive(freeDrag = false, onClick = onOpenBrowserTab)
+                            .clip(CircleShape)
+                            .background(c.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 9.dp, vertical = 4.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.dp))
+                        Text("去看屏", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = c.accent)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val isDefaultSelected = isNativeBrowserIsolated && bot.browserProfile.isNullOrEmpty()
+                Row(
+                    modifier = Modifier
+                        .grokLiquidInteractive(enabled = !actionBusy, freeDrag = false) {
+                            onBindNativeProfile(null, "默认独立槽")
+                        }
+                        .clip(CircleShape)
+                        .background(if (isDefaultSelected) c.accent else c.appBackground.copy(alpha = 0.65f))
+                        .border(
+                            width = 0.7.dp,
+                            color = if (isDefaultSelected) Color.Transparent else c.hairline,
+                            shape = CircleShape,
+                        )
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isDefaultSelected) Icons.Rounded.CheckCircle else Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = if (isDefaultSelected) Color.White else c.primaryInk,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "默认独立槽",
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isDefaultSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isDefaultSelected) Color.White else c.primaryInk,
+                    )
+                }
+
+                for (profile in nativeProfiles) {
+                    val selected = isNativeBrowserIsolated && bot.browserProfile == profile.id
+                    Row(
+                        modifier = Modifier
+                            .grokLiquidInteractive(enabled = !actionBusy, freeDrag = false) {
+                                onBindNativeProfile(profile.id, profile.name)
+                            }
+                            .clip(CircleShape)
+                            .background(if (selected) c.accent else c.appBackground.copy(alpha = 0.65f))
+                            .border(
+                                width = 0.7.dp,
+                                color = if (selected) Color.Transparent else c.hairline,
+                                shape = CircleShape,
+                            )
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = if (selected) Color.White else c.primaryInk,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = profile.name,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) Color.White else c.primaryInk,
+                        )
+                    }
+                }
+            }
+
+            if (nativeProfiles.isEmpty()) {
+                Text(
+                    text = "提示：点「默认独立槽」即可立即切入内置浏览器防抢鼠标；如需多个原生命名资料，可在 Mac 向导新建后刷新。",
+                    fontSize = 11.5.sp,
+                    color = c.tertiaryInk,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ScreenPlaceholderBody(
     bot: WireBot,
     resolvedSurface: String,
     currentCloudBackend: String,
+    chromeHomeLabel: String,
     computerStatus: BotComputerStatus?,
     localVmStatus: LocalVmStatus?,
     loadingStatus: Boolean,
@@ -2099,6 +2704,23 @@ private fun ScreenPlaceholderBody(
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Text("查看实时浏览器画面", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
+            }
+
+            resolvedSurface == "off" && bot.isUsingRealChromeHome -> {
+                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = c.success, modifier = Modifier.size(28.dp))
+                Text(
+                    text = "已住进专属 Chrome「${chromeHomeLabel.ifEmpty { "已绑定" }}」",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.primaryInk,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "物理鼠标控制已自动关闭，${bot.name} 仅通过 CDP 操控该独立 Chrome 资料窗口，完全不会影响其他用 Mac 鼠标的 Bot。",
+                    fontSize = 11.5.sp,
+                    color = c.secondaryInk,
+                    textAlign = TextAlign.Center,
+                )
             }
 
             resolvedSurface == "off" -> {

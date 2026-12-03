@@ -199,4 +199,31 @@ class OpenMausBotCoreTest {
         assertEquals("image/jpeg", hostScreen.mime)
         assertEquals("My-Mac", hostScreen.host)
     }
+
+    @Test
+    fun browserProfilesAndChromeHomeMcpDecodeProperly() {
+        val cfg = WireJson.decodeFromString<ServerComputerConfig>(
+            """{"computerName":"Studio-Mac","browserProfiles":[{"id":"research","name":"研究资料","browser":"chrome"}]}"""
+        )
+        assertEquals(1, cfg.browserProfiles?.size)
+        assertEquals("research", cfg.browserProfiles?.first()?.id)
+        assertEquals("研究资料", cfg.browserProfiles?.first()?.name)
+
+        val mcp = WireJson.decodeFromString<MCPServerSummary>(
+            """{"name":"chrome_home_work","command":"/usr/bin/python3","args":["/opt/scripts/chrome_profile_mcp.py","--slot","work","--port","9321","--label","工作 Chrome"],"enabled":true}"""
+        )
+        assertTrue(mcp.isChromeHomeBridge)
+        assertEquals("work", mcp.chromeHomeSlot)
+        assertEquals("工作 Chrome", mcp.chromeHomeLabel)
+        assertEquals(9321, mcp.chromeHomePort)
+        assertEquals("/opt/scripts/chrome_profile_mcp.py", mcp.chromeHomeScriptPath)
+
+        val bot = WireJson.decodeFromString<WireBot>(
+            """{"id":"b-web","threadId":"t-web","name":"网页助手","color":"purple","unread":false,"computer":"off","browser":true,"browserProfile":"research","mcpServers":["chrome_home_work","github"]}"""
+        )
+        assertEquals("research", bot.browserProfile)
+        assertEquals("chrome_home_work", bot.chromeHomeMcpName)
+        assertTrue(bot.isUsingRealChromeHome)
+        assertTrue(bot.isIsolatedBrowserOnly)
+    }
 }

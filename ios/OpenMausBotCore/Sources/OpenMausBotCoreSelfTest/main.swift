@@ -193,6 +193,28 @@ struct OpenMausBotCoreSelfTest {
         assertEqual(hostScreen.mime, "image/jpeg", "host screen mime decode")
         assertEqual(hostScreen.host, "My-Mac", "host screen host decode")
 
+        // 13. 浏览器资料槽与真实 Chrome 资料驻留 MCP 解码与属性解析
+        let cfgJSON = #"{"computerName":"Studio-Mac","browserProfiles":[{"id":"research","name":"研究资料","browser":"chrome"}]}"#
+        let serverCfg = try dec.decode(ServerComputerConfig.self, from: Data(cfgJSON.utf8))
+        assertEqual(serverCfg.browserProfiles?.count, 1, "browser profiles count")
+        assertEqual(serverCfg.browserProfiles?.first?.id, "research", "browser profile id")
+        assertEqual(serverCfg.browserProfiles?.first?.name, "研究资料", "browser profile name")
+
+        let chromeMcpJSON = #"{"name":"chrome_home_work","command":"/usr/bin/python3","args":["/opt/scripts/chrome_profile_mcp.py","--slot","work","--port","9321","--label","工作 Chrome"],"enabled":true}"#
+        let chromeMcp = try dec.decode(MCPServerSummary.self, from: Data(chromeMcpJSON.utf8))
+        assertEqual(chromeMcp.isChromeHomeBridge, true, "chrome home mcp detection")
+        assertEqual(chromeMcp.chromeHomeSlot, "work", "chrome home slot parsed")
+        assertEqual(chromeMcp.chromeHomeLabel, "工作 Chrome", "chrome home label parsed")
+        assertEqual(chromeMcp.chromeHomePort, 9321, "chrome home port parsed")
+        assertEqual(chromeMcp.chromeHomeScriptPath, "/opt/scripts/chrome_profile_mcp.py", "chrome home script path")
+
+        let residentBotJSON = #"{"id":"b-web","threadId":"t-web","name":"网页助手","color":"purple","unread":false,"computer":"off","browser":true,"browserProfile":"research","mcpServers":["chrome_home_work","github"]}"#
+        let residentBot = try dec.decode(WireBot.self, from: Data(residentBotJSON.utf8))
+        assertEqual(residentBot.browserProfile, "research", "wire bot browserProfile decode")
+        assertEqual(residentBot.chromeHomeMcpName, "chrome_home_work", "wire bot chromeHomeMcpName")
+        assertEqual(residentBot.isUsingRealChromeHome, true, "wire bot isUsingRealChromeHome")
+        assertEqual(residentBot.isIsolatedBrowserOnly, true, "wire bot isIsolatedBrowserOnly")
+
         if failed > 0 {
             fputs("OpenMausBotCoreSelfTest: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

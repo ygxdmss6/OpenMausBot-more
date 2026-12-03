@@ -78,6 +78,12 @@ struct BotComputerSheet: View {
     @State private var vpsPayload: ManagedVpsPayload?
     @State private var localVmInventory: LocalVmInventoryPayload?
 
+    // 真实 Chrome 资料驻留新增槽位弹窗
+    @State private var showCreateChromeSlotSheet = false
+    @State private var draftChromeSlotLabel = ""
+    @State private var draftChromeSlotId = ""
+    @State private var draftChromeSlotAutoBind = true
+
     init(botId: String? = nil, initialTab: ComputerSheetTab = .screen) {
         _selectedBotId = State(initialValue: botId ?? "")
         _activeTab = State(initialValue: initialTab)
@@ -176,7 +182,7 @@ struct BotComputerSheet: View {
                 if selectedBotId.isEmpty, let first = store.heroBot ?? store.bots.first {
                     selectedBotId = first.id
                 }
-                await store.loadServerComputerConfig()
+                await store.loadBrowserIsolationState()
                 switch activeTab {
                 case .screen:
                     await reloadBotComputerState(alsoCapture: true)
@@ -228,6 +234,9 @@ struct BotComputerSheet: View {
             .sheet(isPresented: $showBrowserTypePrompt) {
                 browserTypeInputSheet
             }
+            .sheet(isPresented: $showCreateChromeSlotSheet) {
+                createChromeSlotSheet
+            }
             .fullScreenCover(isPresented: Binding(
                 get: { fullscreenImage != nil },
                 set: { if !$0 { fullscreenImage = nil } }
@@ -245,6 +254,7 @@ struct BotComputerSheet: View {
         HStack(spacing: 8) {
             GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 9) {
                 Task {
+                    await store.loadBrowserIsolationState()
                     switch activeTab {
                     case .screen:
                         await reloadBotComputerState(alsoCapture: true)
@@ -408,6 +418,7 @@ struct BotComputerSheet: View {
                     }
 
                     whereBotWorksCard(bot: bot)
+                    chromeHomeIsolationCard(bot: bot)
                     browserToggleCard(bot: bot)
                 } else {
                     Text("尚未加载到任何 Bot")
@@ -605,6 +616,20 @@ struct BotComputerSheet: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.grokLiquid(cornerRadius: 999))
+            } else if resolvedSurface == "off" && bot.isUsingRealChromeHome {
+                let slotLabel = store.chromeHomeDisplayLabel(for: bot)
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 27))
+                    .foregroundStyle(.green)
+                Text("已住进专属 Chrome「\(slotLabel.isEmpty ? "已绑定" : slotLabel)」")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    .multilineTextAlignment(.center)
+                Text("物理鼠标控制已自动关闭，\(bot.name) 仅通过 CDP 操控该独立 Chrome 资料窗口，完全不会影响其他用 Mac 鼠标的 Bot。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18)
             } else if resolvedSurface == "off" {
                 Image(systemName: "power")
                     .font(.system(size: 26))
@@ -1279,6 +1304,10 @@ struct BotComputerSheet: View {
     }
 
     private var surfaceBadgeText: String {
+        if let bot, bot.isUsingRealChromeHome && bot.computer != "local" {
+            let label = store.chromeHomeDisplayLabel(for: bot)
+            return label.isEmpty ? "Chrome 驻留" : "Chrome · \(label)"
+        }
         switch resolvedSurface {
         case "local": return "这台电脑"
         case "cloud": return currentCloudBackend == "vps" ? "自建 VPS" : "云端桌面"
@@ -1287,6 +1316,300 @@ struct BotComputerSheet: View {
         case "off": return "已关闭"
         default: return "自动"
         }
+    }
+
+    // MARK: - 3.5 防抢鼠标 · 专属 Chrome 资料驻留与原生多资料浏览器
+
+    private func chromeHomeIsolationCard(bot: WireBot) -> some View {
+        let chromeSlots = store.chromeHomeServers
+        let nativeProfiles = store.browserProfiles
+        let isRealChromeIsolated = bot.isUsingRealChromeHome && bot.computer != "local"
+        let isNativeBrowserIsolated = bot.computer == "browser"
+        let isMouseCrowded = bot.computer == "local" && store.localMacBotsCount > 1
+
+        let badgeTitle: String
+        let badgeColor: Color
+        if isRealChromeIsolated {
+            badgeTitle = "真实 Chrome · 零抢鼠标"
+            badgeColor = .green
+        } else if isNativeBrowserIsolated {
+            badgeTitle = "内置浏览器 · 零抢鼠标"
+            badgeColor = GrokTheme.accent
+        } else if isMouseCrowded {
+            badgeTitle = "与 \(store.localMacBotsCount - 1) 个 Bot 共用鼠标"
+            badgeColor = .orange
+        } else if bot.computer == "local" {
+            badgeTitle = "使用物理 Mac 鼠标"
+            badgeColor = .orange
+        } else {
+            badgeTitle = "可按需隔离浏览器"
+            badgeColor = GrokTheme.secondaryInk(scheme)
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isRealChromeIsolated ? Color.green : GrokTheme.accent)
+                Text("防抢鼠标 · Chrome / 浏览器驻留")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(GrokTheme.primaryInk(scheme))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(badgeTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(badgeColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(badgeColor.opacity(0.14))
+                    .clipShape(Capsule())
+                    .lineLimit(1)
+            }
+
+            if bot.isUsingRealChromeHome && bot.computer == "local" {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.orange)
+                    Text("已绑定 Chrome 资料槽，但尚未关闭物理 Mac 鼠标，可能仍会和其他 Bot 抢鼠标。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        if let name = bot.chromeHomeMcpName {
+                            Task { await bindBotToChromeHome(mcpName: name, label: store.chromeHomeDisplayLabel(for: bot)) }
+                        }
+                    } label: {
+                        Text("关闭鼠标")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(Color.orange)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
+                    .disabled(actionBusyLabel != nil)
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else if isRealChromeIsolated, let boundMcp = bot.chromeHomeMcpName {
+                let matched = chromeSlots.first(where: { $0.name == boundMcp })
+                let label = store.chromeHomeDisplayLabel(for: bot)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("当前已住进「\(label)」")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(GrokTheme.primaryInk(scheme))
+                        Text(matched?.chromeHomePort != nil
+                             ? "专属可见 Chrome 窗口 · 端口 :\(matched!.chromeHomePort!) · 物理鼠标已禁用"
+                             : "专属真实 Chrome 窗口 · 物理鼠标已禁用")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    }
+                    Spacer()
+                    Button {
+                        Task { await unbindBotChromeHome() }
+                    } label: {
+                        Text("解除驻留")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(GrokTheme.raisedSurface(scheme))
+                            .foregroundStyle(GrokTheme.primaryInk(scheme))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.grokLiquid(cornerRadius: 999))
+                    .disabled(actionBusyLabel != nil)
+                }
+                .padding(10)
+                .background(Color.green.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            // 轨道二：真实 Chrome 资料驻留槽
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("真实 Chrome 资料槽（独立窗口 · 零抢鼠标）")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    Spacer()
+                    if store.chromeHomeTemplate != nil {
+                        Button {
+                            draftChromeSlotLabel = ""
+                            draftChromeSlotId = ""
+                            draftChromeSlotAutoBind = true
+                            showCreateChromeSlotSheet = true
+                        } label: {
+                            Label("新增槽位", systemImage: "plus")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(GrokTheme.accent.opacity(0.14))
+                                .foregroundStyle(GrokTheme.accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
+                        .disabled(actionBusyLabel != nil)
+                    }
+                }
+
+                if chromeSlots.isEmpty {
+                    Text("在 Mac 上双击仓库中的 scripts/start-chrome-bot-homes.command 初始化首个真实 Chrome 资料槽后，即可在此一键把只需操控网页的 Bot 住进专属 Chrome 窗口，彻底不抢物理鼠标。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(GrokTheme.appBackground(scheme).opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    VStack(spacing: 7) {
+                        ForEach(chromeSlots) { srv in
+                            let isCurrentSlot = bot.chromeHomeMcpName == srv.name
+                            let residents = store.bots
+                                .filter { $0.chromeHomeMcpName == srv.name }
+                                .map(\.name)
+                            HStack(spacing: 10) {
+                                Image(systemName: isCurrentSlot ? "checkmark.circle.fill" : "macwindow")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(isCurrentSlot ? Color.green : GrokTheme.secondaryInk(scheme))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(srv.chromeHomeLabel)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                        .lineLimit(1)
+                                    let portPart = srv.chromeHomePort.map { ":\($0)" } ?? srv.chromeHomeSlot
+                                    let residentPart = residents.isEmpty ? "空闲" : "住户：\(residents.joined(separator: "、"))"
+                                    Text("端口 \(portPart) · \(residentPart)")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    Task {
+                                        if isCurrentSlot {
+                                            await unbindBotChromeHome()
+                                        } else {
+                                            await bindBotToChromeHome(mcpName: srv.name, label: srv.chromeHomeLabel)
+                                        }
+                                    }
+                                } label: {
+                                    Text(isCurrentSlot ? "已住此槽" : "住进此槽")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(isCurrentSlot ? Color.green.opacity(0.16) : GrokTheme.accent)
+                                        .foregroundStyle(isCurrentSlot ? Color.green : Color.white)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.grokLiquid(cornerRadius: 999))
+                                .disabled(actionBusyLabel != nil)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 9)
+                            .background(isCurrentSlot ? Color.green.opacity(0.08) : GrokTheme.appBackground(scheme).opacity(0.6))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(isCurrentSlot ? Color.green.opacity(0.45) : GrokTheme.hairline(scheme), lineWidth: isCurrentSlot ? 1.2 : 0.7)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Divider().opacity(0.45)
+
+            // 轨道一：原生内置多资料浏览器
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("原生内置浏览器资料（手机可直接点屏）")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    Spacer()
+                    if isNativeBrowserIsolated {
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                                activeTab = .browser
+                            }
+                        } label: {
+                            Label("去看屏", systemImage: "play.fill")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(GrokTheme.accent.opacity(0.14))
+                                .foregroundStyle(GrokTheme.accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        let isDefaultSelected = isNativeBrowserIsolated && (bot.browserProfile == nil || bot.browserProfile?.isEmpty == true)
+                        Button {
+                            Task { await bindBotToNativeBrowserProfile(profileId: nil, displayName: "默认独立槽") }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isDefaultSelected ? "checkmark.circle.fill" : "globe")
+                                    .font(.system(size: 12))
+                                Text("默认独立槽")
+                                    .font(.system(size: 12.5, weight: isDefaultSelected ? .semibold : .medium))
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(isDefaultSelected ? GrokTheme.accent : GrokTheme.appBackground(scheme).opacity(0.65))
+                            .foregroundStyle(isDefaultSelected ? Color.white : GrokTheme.primaryInk(scheme))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(isDefaultSelected ? Color.clear : GrokTheme.hairline(scheme), lineWidth: 0.7)
+                            )
+                        }
+                        .buttonStyle(.grokLiquid(cornerRadius: 999))
+                        .disabled(actionBusyLabel != nil)
+
+                        ForEach(nativeProfiles) { profile in
+                            let selected = isNativeBrowserIsolated && bot.browserProfile == profile.id
+                            Button {
+                                Task { await bindBotToNativeBrowserProfile(profileId: profile.id, displayName: profile.name) }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "person.crop.circle")
+                                        .font(.system(size: 12))
+                                    Text(profile.name)
+                                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(selected ? GrokTheme.accent : GrokTheme.appBackground(scheme).opacity(0.65))
+                                .foregroundStyle(selected ? Color.white : GrokTheme.primaryInk(scheme))
+                                .clipShape(Capsule())
+                                .overlay(
+                                    Capsule().stroke(selected ? Color.clear : GrokTheme.hairline(scheme), lineWidth: 0.7)
+                                )
+                            }
+                            .buttonStyle(.grokLiquid(cornerRadius: 999))
+                            .disabled(actionBusyLabel != nil)
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+
+                if nativeProfiles.isEmpty {
+                    Text("提示：点「默认独立槽」即可立即切入内置浏览器防抢鼠标；如需多个原生命名资料，可在 Mac 向导新建后刷新。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(GrokTheme.tertiaryInk(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14)
+        .background(GrokTheme.cardSurface(scheme))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func browserToggleCard(bot: WireBot) -> some View {
@@ -1408,6 +1731,51 @@ struct BotComputerSheet: View {
                         }
                     }
 
+                    if !store.chromeHomeServers.isEmpty {
+                        fleetSection(title: "真实 Chrome 资料驻留槽（零抢鼠标）", icon: "macwindow.on.rectangle") {
+                            ForEach(store.chromeHomeServers) { srv in
+                                let residents = store.bots.filter { $0.chromeHomeMcpName == srv.name }.map(\.name)
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(srv.chromeHomeLabel)
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundStyle(GrokTheme.primaryInk(scheme))
+                                        let portStr = srv.chromeHomePort.map { "127.0.0.1:\($0)" } ?? srv.name
+                                        let resStr = residents.isEmpty ? "暂无住户" : "住户：\(residents.joined(separator: "、"))"
+                                        Text("\(portStr) · \(resStr)")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                    }
+                                    Spacer()
+                                    Text("零抢鼠标")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.green.opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+                                .padding(.vertical, 3)
+                            }
+                        }
+                    }
+
+                    if store.localMacBotsCount > 1 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(.orange)
+                            Text("当前有 \(store.localMacBotsCount) 个 Bot 同时共用这台 Mac 物理鼠标，点选下方网页型 Bot 可一键住进专属 Chrome 或内置浏览器。")
+                                .font(.system(size: 12))
+                                .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
                     fleetSection(title: "全部 Bot 工作位置（点选切换管理）", icon: "desktopcomputer") {
                         let rowByBot = Dictionary(
                             overviewRows.filter { $0.threadId == nil }.map { ($0.botId, $0) },
@@ -1437,7 +1805,7 @@ struct BotComputerSheet: View {
                                             .font(.system(size: 14.5, weight: .semibold))
                                             .foregroundStyle(GrokTheme.primaryInk(scheme))
                                         Text(
-                                            autoResolved != nil && b.computer == nil
+                                            autoResolved != nil && b.computer == nil && !b.isUsingRealChromeHome
                                                 ? "自动 → \(autoResolved!)" + (stateLabel.map { " · \($0)" } ?? "")
                                                 : placeLabel + (stateLabel.map { " · \($0)" } ?? "")
                                         )
@@ -1445,6 +1813,15 @@ struct BotComputerSheet: View {
                                         .foregroundStyle(GrokTheme.secondaryInk(scheme))
                                     }
                                     Spacer()
+                                    if b.isIsolatedBrowserOnly {
+                                        Text("零抢鼠标")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(.green)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2.5)
+                                            .background(Color.green.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
                                     if b.id == bot?.id {
                                         Text("当前")
                                             .font(.system(size: 11.5, weight: .semibold))
@@ -1631,6 +2008,80 @@ struct BotComputerSheet: View {
             }
         }
         .presentationDetents([.fraction(0.36)])
+    }
+
+    // MARK: - 弹窗：新建真实 Chrome 资料驻留槽
+
+    private var createChromeSlotSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("基于本机已初始化的伴侣模板新建一个独立可见 Chrome 资料槽，自动分配空闲 127.0.0.1 调试端口。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("资料槽名称")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    TextField("例如 研发 Chrome / 资料A", text: $draftChromeSlotLabel)
+                        .font(.system(size: 14.5))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(GrokTheme.cardSurface(scheme))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("英文槽位 ID（可选，留空自动生成）")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(GrokTheme.secondaryInk(scheme))
+                    TextField("例如 work / research", text: $draftChromeSlotId)
+                        .font(.system(size: 14.5))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(GrokTheme.cardSurface(scheme))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if let bot {
+                    Toggle("创建后立即让「\(bot.name)」住进此槽并关闭物理鼠标", isOn: $draftChromeSlotAutoBind)
+                        .font(.system(size: 13.5))
+                }
+
+                Button {
+                    let label = draftChromeSlotLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let slotRaw = draftChromeSlotId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? label : draftChromeSlotId
+                    let autoBind = draftChromeSlotAutoBind
+                    showCreateChromeSlotSheet = false
+                    Task { await createAndOptionallyBindChromeSlot(slotRaw: slotRaw, label: label, autoBind: autoBind) }
+                } label: {
+                    Text("创建资料槽")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11.5)
+                        .background(GrokTheme.accent)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.grokLiquid(cornerRadius: 13))
+                .disabled(draftChromeSlotLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || actionBusyLabel != nil)
+
+                Spacer()
+            }
+            .padding(16)
+            .background(GrokTheme.appBackground(scheme).ignoresSafeArea())
+            .navigationTitle("新建 Chrome 资料槽")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showCreateChromeSlotSheet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     // MARK: - 网络动作与状态同步
@@ -1945,6 +2396,78 @@ struct BotComputerSheet: View {
         defer { actionBusyLabel = nil }
         do {
             try await store.updateBotComputer(botId: bot.id, browser: enabled)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.warning()
+        }
+    }
+
+    private func bindBotToChromeHome(mcpName: String, label: String) async {
+        guard let bot else { return }
+        actionBusyLabel = "正在让 \(bot.name) 住进专属 Chrome…"
+        errorMessage = nil
+        infoMessage = nil
+        defer { actionBusyLabel = nil }
+        do {
+            try await store.assignBotToChromeHome(botId: bot.id, mcpServerName: mcpName, disablePhysicalMouse: true)
+            previewImage = nil
+            previewBadge = nil
+            infoMessage = "已将 \(bot.name) 住进「\(label)」，物理鼠标已自动关闭（零抢鼠标）"
+            await reloadBotComputerState(alsoCapture: false)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.warning()
+        }
+    }
+
+    private func unbindBotChromeHome() async {
+        guard let bot else { return }
+        actionBusyLabel = "正在解除 Chrome 驻留…"
+        errorMessage = nil
+        infoMessage = nil
+        defer { actionBusyLabel = nil }
+        do {
+            try await store.releaseBotFromChromeHome(botId: bot.id, restoreComputer: nil)
+            infoMessage = "已解除 \(bot.name) 的 Chrome 资料驻留，工作位置已切回「自动」"
+            await reloadBotComputerState(alsoCapture: false)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.warning()
+        }
+    }
+
+    private func bindBotToNativeBrowserProfile(profileId: String?, displayName: String) async {
+        guard let bot else { return }
+        actionBusyLabel = "正在切换内置浏览器资料…"
+        errorMessage = nil
+        infoMessage = nil
+        defer { actionBusyLabel = nil }
+        do {
+            try await store.assignBotToNativeBrowserProfile(botId: bot.id, profileId: profileId)
+            previewImage = nil
+            previewBadge = nil
+            infoMessage = "已为 \(bot.name) 启用原生浏览器「\(displayName)」（零抢鼠标）"
+            await reloadBotComputerState(alsoCapture: false)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.warning()
+        }
+    }
+
+    private func createAndOptionallyBindChromeSlot(slotRaw: String, label: String, autoBind: Bool) async {
+        actionBusyLabel = "正在创建 Chrome 资料槽…"
+        errorMessage = nil
+        infoMessage = nil
+        defer { actionBusyLabel = nil }
+        do {
+            let created = try await store.createChromeHomeSlotFromMobile(slotRaw: slotRaw, label: label)
+            if autoBind, let bot {
+                try await store.assignBotToChromeHome(botId: bot.id, mcpServerName: created.name, disablePhysicalMouse: true)
+                infoMessage = "已新建「\(created.chromeHomeLabel)」并让 \(bot.name) 住进此槽（零抢鼠标）"
+                await reloadBotComputerState(alsoCapture: false)
+            } else {
+                infoMessage = "已新建 Chrome 资料槽「\(created.chromeHomeLabel)」"
+            }
         } catch {
             errorMessage = error.localizedDescription
             Haptics.warning()

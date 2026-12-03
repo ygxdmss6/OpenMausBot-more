@@ -561,6 +561,35 @@ public actor APIClient {
         return res.servers ?? []
     }
 
+    public func createMCPServer(
+        name: String,
+        command: String,
+        args: [String],
+        enabled: Bool = true
+    ) async throws -> [MCPServerSummary] {
+        struct Body: Encodable {
+            let name: String
+            let command: String
+            let args: [String]
+            let enabled: Bool
+        }
+        let res: MCPServersResponse = try await request(
+            method: "POST",
+            path: "/api/mcp/servers",
+            body: Body(name: name, command: command, args: args, enabled: enabled)
+        )
+        return res.servers ?? []
+    }
+
+    public func deleteMCPServer(name: String) async throws -> [MCPServerSummary] {
+        let safeName = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let res: MCPServersResponse = try await request(
+            method: "DELETE",
+            path: "/api/mcp/servers/\(safeName)"
+        )
+        return res.servers ?? []
+    }
+
     // MARK: - 引擎实例与切换 Bot 模型 / 思考速度
 
     public func fetchInstances(fresh: Bool = false) async throws -> [WireInstance] {
@@ -591,13 +620,17 @@ public actor APIClient {
         try await request(method: "GET", path: "/api/config")
     }
 
-    /// 修改 Bot 工作位置（`clearComputer = true` 传显式 JSON `null` 切回「自动」）、云端后端或内置浏览器开关。
+    /// 修改 Bot 工作位置（`clearComputer = true` 传显式 JSON `null` 切回「自动」）、原生浏览器资料槽与专属 MCP 白名单。
     public func patchBotComputer(
         botId: String,
         computer: String? = nil,
         clearComputer: Bool = false,
         cloudBackend: String? = nil,
         browser: Bool? = nil,
+        browserProfile: String? = nil,
+        clearBrowserProfile: Bool = false,
+        mcpServers: [String]? = nil,
+        clearMcpServers: Bool = false,
         acknowledgeLocalAuto: Bool? = nil
     ) async throws -> WireBot? {
         var dict: [String: Any] = [:]
@@ -608,6 +641,16 @@ public actor APIClient {
         }
         if let cloudBackend { dict["cloudBackend"] = cloudBackend }
         if let browser { dict["browser"] = browser }
+        if clearBrowserProfile {
+            dict["browserProfile"] = NSNull()
+        } else if let browserProfile {
+            dict["browserProfile"] = browserProfile
+        }
+        if clearMcpServers {
+            dict["mcpServers"] = NSNull()
+        } else if let mcpServers {
+            dict["mcpServers"] = mcpServers
+        }
         if let acknowledgeLocalAuto { dict["acknowledgeLocalAuto"] = acknowledgeLocalAuto }
 
         guard let url = buildURL(path: "/api/bots/\(botId)") else {

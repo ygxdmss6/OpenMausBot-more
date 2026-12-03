@@ -108,6 +108,8 @@ public struct WireBot: Codable, Sendable, Equatable, Identifiable {
     public let computer: String?
     public let cloudBackend: String?
     public let browser: Bool?
+    public let browserProfile: String?
+    public let mcpServers: [String]?
     public let approvalMode: String?
     public let autoStartVps: Bool?
     public let modelSelection: ModelSelection?
@@ -117,6 +119,21 @@ public struct WireBot: Codable, Sendable, Equatable, Identifiable {
 
     public var isWorking: Bool {
         busy == true || activity == .working || tasks?.contains(where: { $0.busy == true }) == true
+    }
+
+    /// 该 Bot 绑定的「真实 Chrome 资料驻留」MCP 名称（如 `chrome_home_work`），未绑定则为 `nil`。
+    public var chromeHomeMcpName: String? {
+        mcpServers?.first(where: { $0.hasPrefix("chrome_home_") })
+    }
+
+    /// 是否已住进真实 Chrome 资料槽（通过 CDP 操控，零抢物理鼠标）。
+    public var isUsingRealChromeHome: Bool {
+        chromeHomeMcpName != nil
+    }
+
+    /// 是否已与物理 Mac 鼠标彻底隔离（真实 Chrome 驻留且关掉 local，或原生内置浏览器）。
+    public var isIsolatedBrowserOnly: Bool {
+        (isUsingRealChromeHome && computer != "local") || computer == "browser"
     }
 
     public init(
@@ -143,6 +160,8 @@ public struct WireBot: Codable, Sendable, Equatable, Identifiable {
         computer: String? = nil,
         cloudBackend: String? = nil,
         browser: Bool? = nil,
+        browserProfile: String? = nil,
+        mcpServers: [String]? = nil,
         approvalMode: String? = nil,
         autoStartVps: Bool? = nil,
         modelSelection: ModelSelection? = nil,
@@ -173,6 +192,8 @@ public struct WireBot: Codable, Sendable, Equatable, Identifiable {
         self.computer = computer
         self.cloudBackend = cloudBackend
         self.browser = browser
+        self.browserProfile = browserProfile
+        self.mcpServers = mcpServers
         self.approvalMode = approvalMode
         self.autoStartVps = autoStartVps
         self.modelSelection = modelSelection
@@ -778,8 +799,72 @@ public struct MCPServerSummary: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let url: String?
     public let command: String?
+    public let args: [String]?
+    public let enabled: Bool?
+    public let bot: String?
     public let connected: Bool?
     public let status: String?
+
+    public init(
+        name: String,
+        url: String? = nil,
+        command: String? = nil,
+        args: [String]? = nil,
+        enabled: Bool? = nil,
+        bot: String? = nil,
+        connected: Bool? = nil,
+        status: String? = nil
+    ) {
+        self.name = name
+        self.url = url
+        self.command = command
+        self.args = args
+        self.enabled = enabled
+        self.bot = bot
+        self.connected = connected
+        self.status = status
+    }
+
+    /// 是否为「真实 Chrome 资料驻留」MCP 桥接服务。
+    public var isChromeHomeBridge: Bool {
+        if name.hasPrefix("chrome_home_") { return true }
+        return args?.contains(where: { $0.contains("chrome_profile_mcp.py") }) == true
+    }
+
+    /// 资料槽唯一 ID（从 `--slot` 参数或名称后缀解析）。
+    public var chromeHomeSlot: String {
+        if let val = argValue(after: "--slot"), !val.isEmpty {
+            return val
+        }
+        if name.hasPrefix("chrome_home_") {
+            return String(name.dropFirst("chrome_home_".count))
+        }
+        return name
+    }
+
+    /// 资料槽展示名称（从 `--label` 参数解析，缺省回退槽位 ID）。
+    public var chromeHomeLabel: String {
+        if let val = argValue(after: "--label"), !val.isEmpty {
+            return val
+        }
+        return chromeHomeSlot
+    }
+
+    /// 专属 127.0.0.1 CDP 端口（从 `--port` 参数解析）。
+    public var chromeHomePort: Int? {
+        guard let raw = argValue(after: "--port") else { return nil }
+        return Int(raw)
+    }
+
+    /// 伴侣脚本绝对路径（用于手机端复用同机模板快速新建新槽位）。
+    public var chromeHomeScriptPath: String? {
+        args?.first(where: { $0.contains("chrome_profile_mcp.py") })
+    }
+
+    private func argValue(after flag: String) -> String? {
+        guard let args, let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
+    }
 }
 
 public struct MCPServersResponse: Codable, Sendable {
@@ -1044,12 +1129,25 @@ public struct ServerComputerFeaturesConfig: Codable, Sendable, Equatable {
     public let browser: Bool?
 }
 
+public struct WireBrowserProfile: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let browser: String?
+
+    public init(id: String, name: String, browser: String? = nil) {
+        self.id = id
+        self.name = name
+        self.browser = browser
+    }
+}
+
 public struct ServerComputerConfig: Codable, Sendable, Equatable {
     public let computerName: String?
     public let box: ServerComputerBoxConfig?
     public let vps: ServerComputerVpsConfig?
     public let localVm: ServerComputerLocalVmConfig?
     public let features: ServerComputerFeaturesConfig?
+    public let browserProfiles: [WireBrowserProfile]?
 }
 
 public struct BotComputerBoxInfo: Codable, Sendable, Equatable {

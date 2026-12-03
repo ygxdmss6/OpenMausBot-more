@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
@@ -462,7 +463,7 @@ class AppStore(context: Context) {
             refreshSnapshot()
             startEventStreamLoop()
             scope.launch { loadInstances() }
-            scope.launch { loadServerComputerConfig() }
+            scope.launch { loadBrowserIsolationState() }
         } catch (e: OpenMausBotApiException.Unauthorized) {
             bannerError = e.message
             connectionState = ConnectionState.Disconnected
@@ -1285,14 +1286,62 @@ class AppStore(context: Context) {
         }
     }
 
-    fun computerPlaceShortLabel(bot: WireBot): String = when (bot.computer) {
-        null, "" -> "自动"
-        "cloud" -> if (bot.cloudBackend == "vps") "VPS 云电脑" else "云端桌面"
-        "vm" -> "私有桌面"
-        "local" -> "这台 Mac"
-        "browser" -> "浏览器"
-        "off" -> "关闭"
-        else -> bot.computer
+    /** 并发刷新原生浏览器资料列表（`/api/config`）与真实 Chrome 资料驻留 MCP 列表（`/api/mcp/servers`）。 */
+    suspend fun loadBrowserIsolationState() = coroutineScope {
+        val client = apiClient ?: return@coroutineScope
+        val cfgDef = async { runCatching { client.fetchServerComputerConfig() }.getOrNull() }
+        val mcpDef = async { runCatching { client.fetchMCPServers() }.getOrNull() }
+        cfgDef.await()?.let { serverComputerConfig = it }
+        mcpDef.await()?.let { mcpServers = it }
+    }
+
+    val browserProfiles: List<WireBrowserProfile>
+        get() = serverComputerConfig?.browserProfiles.orEmpty()
+
+    val chromeHomeServers: List<MCPServerSummary>
+        get() = mcpServers.filter { it.isChromeHomeBridge }
+
+    val localMacBotsCount: Int
+        get() = bots.count { it.computer == "local" }
+
+    val chromeHomeTemplate: Pair<String, String>?
+        get() {
+            for (srv in chromeHomeServers) {
+                val cmd = srv.command?.takeIf { it.isNotEmpty() }
+                val script = srv.chromeHomeScriptPath?.takeIf { it.isNotEmpty() }
+                if (cmd != null && script != null) return cmd to script
+            }
+            return null
+        }
+
+    fun chromeHomeDisplayLabel(bot: WireBot): String {
+        val mcpName = bot.chromeHomeMcpName ?: return ""
+        val matched = chromeHomeServers.firstOrNull { it.name == mcpName }
+        if (matched != null) return matched.chromeHomeLabel
+        return if (mcpName.startsWith("chrome_home_")) mcpName.removePrefix("chrome_home_") else mcpName
+    }
+
+    fun nativeBrowserProfileName(bot: WireBot): String {
+        val pid = bot.browserProfile?.takeIf { it.isNotEmpty() } ?: return "默认独立槽"
+        return browserProfiles.firstOrNull { it.id == pid }?.name ?: pid
+    }
+
+    fun computerPlaceShortLabel(bot: WireBot): String {
+        if (bot.isUsingRealChromeHome && bot.computer != "local") {
+            val label = chromeHomeDisplayLabel(bot)
+            return if (label.isEmpty()) "Chrome 驻留" else "Chrome · $label"
+        }
+        return when (bot.computer) {
+            null, "" -> "自动"
+            "cloud" -> if (bot.cloudBackend == "vps") "VPS 云电脑" else "云端桌面"
+            "vm" -> "私有桌面"
+            "local" -> "这台 Mac"
+            "browser" -> {
+                if (!bot.browserProfile.isNullOrEmpty()) "浏览器 · ${nativeBrowserProfileName(bot)}" else "浏览器"
+            }
+            "off" -> "关闭"
+            else -> bot.computer
+        }
     }
 
     suspend fun updateBotComputer(
@@ -1301,6 +1350,10 @@ class AppStore(context: Context) {
         clearComputer: Boolean = false,
         cloudBackend: String? = null,
         browser: Boolean? = null,
+        browserProfile: String? = null,
+        clearBrowserProfile: Boolean = false,
+        mcpServers: List<String>? = null,
+        clearMcpServers: Boolean = false,
         acknowledgeLocalAuto: Boolean? = null,
     ) {
         val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
@@ -1310,10 +1363,102 @@ class AppStore(context: Context) {
             clearComputer = clearComputer,
             cloudBackend = cloudBackend,
             browser = browser,
+            browserProfile = browserProfile,
+            clearBrowserProfile = clearBrowserProfile,
+            mcpServers = mcpServers,
+            clearMcpServers = clearMcpServers,
             acknowledgeLocalAuto = acknowledgeLocalAuto,
         )?.let { updated ->
             bots = bots.map { if (it.id == updated.id) updated else it }
         }
+    }
+
+    /** 轨道一：将 Bot 绑定到原生多资料浏览器槽（null 表示默认独立槽），彻底脱离物理 Mac 鼠标。 */
+    suspend fun assignBotToNativeBrowserProfile(botId: String, profileId: String?) {
+        val cleaned = profileId?.trim()?.takeIf { it.isNotEmpty() }
+        updateBotComputer(
+            botId = botId,
+            computer = "browser",
+            browser = true,
+            browserProfile = cleaned,
+            clearBrowserProfile = cleaned == null,
+        )
+    }
+
+    /** 轨道二：将 Bot 住进指定「真实 Chrome 资料驻留」MCP 槽位，默认同时关闭物理鼠标控制（`computer: "off"`）。 */
+    suspend fun assignBotToChromeHome(
+        botId: String,
+        mcpServerName: String,
+        disablePhysicalMouse: Boolean = true,
+    ) {
+        val existingMcps = bots.firstOrNull { it.id == botId }?.mcpServers.orEmpty()
+        val kept = existingMcps.filterNot { it.startsWith("chrome_home_") }.toMutableList()
+        if (!kept.contains(mcpServerName)) {
+            kept.add(mcpServerName)
+        }
+        updateBotComputer(
+            botId = botId,
+            computer = if (disablePhysicalMouse) "off" else null,
+            mcpServers = kept,
+        )
+    }
+
+    /** 解除 Bot 的真实 Chrome 资料驻留绑定，并按需恢复工作位置（null 切回自动）。 */
+    suspend fun releaseBotFromChromeHome(botId: String, restoreComputer: String? = null) {
+        val existingMcps = bots.firstOrNull { it.id == botId }?.mcpServers.orEmpty()
+        val remaining = existingMcps.filterNot { it.startsWith("chrome_home_") }
+        updateBotComputer(
+            botId = botId,
+            computer = restoreComputer,
+            clearComputer = restoreComputer == null,
+            mcpServers = remaining.takeIf { it.isNotEmpty() },
+            clearMcpServers = remaining.isEmpty(),
+        )
+    }
+
+    /** 手机端基于本机已有模板一键新建一个新的真实 Chrome 资料驻留槽（自动分配 9321+ 空闲端口）。 */
+    suspend fun createChromeHomeSlotFromMobile(
+        slotRaw: String,
+        label: String,
+        preferredPort: Int? = null,
+    ): MCPServerSummary {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val template = chromeHomeTemplate
+            ?: throw OpenMausBotApiException.ServerError(
+                400,
+                "请先在 Mac 上双击仓库中的 scripts/start-chrome-bot-homes.command 初始化首个 Chrome 资料槽，之后即可在手机端直接新增槽位。",
+            )
+        val cleanLabel = label.trim()
+        val normalized = slotRaw.trim().lowercase()
+            .replace(Regex("[^a-z0-9_-]+"), "_")
+            .trim('_', '-')
+            .ifEmpty { "slot_${(System.currentTimeMillis() / 1000L) % 100000L}" }
+            .let { if (it.first().isLetterOrDigit()) it else "s$it" }
+            .take(20)
+        val mcpName = "chrome_home_$normalized"
+        val usedPorts = chromeHomeServers.mapNotNull { it.chromeHomePort }.toSet()
+        val chosenPort = if (preferredPort != null && preferredPort in 1024..65535 && preferredPort !in usedPorts) {
+            preferredPort
+        } else {
+            (9321..9399).firstOrNull { it !in usedPorts } ?: 9321
+        }
+        val displayLabel = cleanLabel.ifEmpty { normalized }
+        val args = listOf(
+            template.second,
+            "--slot", normalized,
+            "--port", chosenPort.toString(),
+            "--label", displayLabel,
+        )
+        val updated = client.createMCPServer(name = mcpName, command = template.first, args = args, enabled = true)
+        mcpServers = updated
+        return updated.firstOrNull { it.name == mcpName }
+            ?: MCPServerSummary(name = mcpName, command = template.first, args = args, enabled = true)
+    }
+
+    suspend fun deleteChromeHomeSlot(name: String) {
+        val client = apiClient ?: throw OpenMausBotApiException.Unauthorized("尚未连接服务器")
+        val updated = client.deleteMCPServer(name)
+        mcpServers = updated
     }
 
     suspend fun fetchBotComputerStatus(botId: String, threadId: String): BotComputerStatus {

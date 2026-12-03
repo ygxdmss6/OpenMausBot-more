@@ -88,6 +88,8 @@ data class WireBot(
     val computer: String? = null,
     val cloudBackend: String? = null,
     val browser: Boolean? = null,
+    val browserProfile: String? = null,
+    val mcpServers: List<String>? = null,
     val approvalMode: String? = null,
     val autoStartVps: Boolean? = null,
     val modelSelection: ModelSelection? = null,
@@ -102,6 +104,18 @@ data class WireBot(
 
     val isWaitingOnYou: Boolean
         get() = activity == "waiting-on-you"
+
+    /** 该 Bot 绑定的「真实 Chrome 资料驻留」MCP 名称（如 `chrome_home_work`），未绑定为 null。 */
+    val chromeHomeMcpName: String?
+        get() = mcpServers?.firstOrNull { it.startsWith("chrome_home_") }
+
+    /** 是否已住进真实 Chrome 资料槽（通过 CDP 操控，零抢物理鼠标）。 */
+    val isUsingRealChromeHome: Boolean
+        get() = chromeHomeMcpName != null
+
+    /** 是否已与物理 Mac 鼠标彻底隔离。 */
+    val isIsolatedBrowserOnly: Boolean
+        get() = (isUsingRealChromeHome && computer != "local") || computer == "browser"
 }
 
 @Serializable
@@ -469,9 +483,34 @@ data class MCPServerSummary(
     val name: String,
     val url: String? = null,
     val command: String? = null,
+    val args: List<String>? = null,
+    val enabled: Boolean? = null,
+    val bot: String? = null,
     val connected: Boolean? = null,
     val status: String? = null,
-)
+) {
+    val isChromeHomeBridge: Boolean
+        get() = name.startsWith("chrome_home_") || (args?.any { it.contains("chrome_profile_mcp.py") } == true)
+
+    val chromeHomeSlot: String
+        get() = argValueAfter("--slot")?.takeIf { it.isNotEmpty() }
+            ?: if (name.startsWith("chrome_home_")) name.removePrefix("chrome_home_") else name
+
+    val chromeHomeLabel: String
+        get() = argValueAfter("--label")?.takeIf { it.isNotEmpty() } ?: chromeHomeSlot
+
+    val chromeHomePort: Int?
+        get() = argValueAfter("--port")?.toIntOrNull()
+
+    val chromeHomeScriptPath: String?
+        get() = args?.firstOrNull { it.contains("chrome_profile_mcp.py") }
+
+    private fun argValueAfter(flag: String): String? {
+        val list = args ?: return null
+        val idx = list.indexOf(flag)
+        return if (idx >= 0 && idx + 1 < list.size) list[idx + 1] else null
+    }
+}
 
 @Serializable
 data class MCPServersResponse(
@@ -699,12 +738,20 @@ data class ServerComputerFeaturesConfig(
 )
 
 @Serializable
+data class WireBrowserProfile(
+    val id: String,
+    val name: String,
+    val browser: String? = null,
+)
+
+@Serializable
 data class ServerComputerConfig(
     val computerName: String? = null,
     val box: ServerComputerBoxConfig? = null,
     val vps: ServerComputerVpsConfig? = null,
     val localVm: ServerComputerLocalVmConfig? = null,
     val features: ServerComputerFeaturesConfig? = null,
+    val browserProfiles: List<WireBrowserProfile>? = null,
 )
 
 @Serializable

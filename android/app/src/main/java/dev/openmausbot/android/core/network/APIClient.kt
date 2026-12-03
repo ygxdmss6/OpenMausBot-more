@@ -16,6 +16,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -47,6 +48,7 @@ import java.util.concurrent.TimeUnit
 @Serializable private data class AuthorizeConnectorBody(val alias: String? = null)
 @Serializable private data class SpeakBody(val text: String, val botId: String? = null, val voiceId: String? = null)
 @Serializable private data class ComputerControlBody(val action: String, val controlLeaseId: String? = null, val target: String? = null)
+@Serializable private data class CreateMcpServerBody(val name: String, val command: String, val args: List<String>, val enabled: Boolean = true)
 @Serializable private data class ErrorEnvelope(val error: String? = null)
 
 sealed class OpenMausBotApiException(override val message: String) : Exception(message) {
@@ -316,13 +318,17 @@ class APIClient(
 
     suspend fun fetchServerComputerConfig(): ServerComputerConfig = getJson("/api/config")
 
-    /** 修改 Bot 工作位置（`clearComputer = true` 显式写 JSON `null` 切回自动）、云端后端或内置浏览器开关。 */
+    /** 修改 Bot 工作位置（`clearComputer = true` 显式写 JSON `null` 切回自动）、原生浏览器资料槽与专属 MCP 白名单。 */
     suspend fun patchBotComputer(
         botId: String,
         computer: String? = null,
         clearComputer: Boolean = false,
         cloudBackend: String? = null,
         browser: Boolean? = null,
+        browserProfile: String? = null,
+        clearBrowserProfile: Boolean = false,
+        mcpServers: List<String>? = null,
+        clearMcpServers: Boolean = false,
         acknowledgeLocalAuto: Boolean? = null,
     ): WireBot? {
         val obj = buildJsonObject {
@@ -333,6 +339,21 @@ class APIClient(
             }
             if (cloudBackend != null) put("cloudBackend", JsonPrimitive(cloudBackend))
             if (browser != null) put("browser", JsonPrimitive(browser))
+            if (clearBrowserProfile) {
+                put("browserProfile", JsonNull)
+            } else if (browserProfile != null) {
+                put("browserProfile", JsonPrimitive(browserProfile))
+            }
+            if (clearMcpServers) {
+                put("mcpServers", JsonNull)
+            } else if (mcpServers != null) {
+                put(
+                    "mcpServers",
+                    buildJsonArray {
+                        mcpServers.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
             if (acknowledgeLocalAuto != null) put("acknowledgeLocalAuto", JsonPrimitive(acknowledgeLocalAuto))
         }
         val raw = executeRaw(
@@ -619,6 +640,24 @@ class APIClient(
     suspend fun fetchMCPServers(): List<MCPServerSummary> {
         val res: MCPServersResponse = getJson("/api/mcp/servers")
         return res.servers.orEmpty()
+    }
+
+    suspend fun createMCPServer(
+        name: String,
+        command: String,
+        args: List<String>,
+        enabled: Boolean = true,
+    ): List<MCPServerSummary> {
+        val res: MCPServersResponse = postJson(
+            "/api/mcp/servers",
+            CreateMcpServerBody(name = name, command = command, args = args, enabled = enabled),
+        )
+        return res.servers.orEmpty()
+    }
+
+    suspend fun deleteMCPServer(name: String): List<MCPServerSummary> {
+        val raw = executeRaw("DELETE", "/api/mcp/servers/${encodeSegment(name)}")
+        return runCatching { decode<MCPServersResponse>(raw).servers.orEmpty() }.getOrElse { fetchMCPServers() }
     }
 
     // MARK: - 图片上传、带鉴权二进制下载与语音合成
