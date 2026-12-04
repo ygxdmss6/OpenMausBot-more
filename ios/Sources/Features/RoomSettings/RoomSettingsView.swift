@@ -155,8 +155,7 @@ struct RoomSettingsView: View {
                                 }
                                 .buttonStyle(.grokLiquid(cornerRadius: 999))
 
-                                Toggle(
-                                    "",
+                                GlisseLiquidSwitch(
                                     isOn: Binding(
                                         get: { !held },
                                         set: { active in
@@ -164,7 +163,6 @@ struct RoomSettingsView: View {
                                         }
                                     )
                                 )
-                                .labelsHidden()
                             }
                         }
                     } header: {
@@ -417,13 +415,26 @@ struct SettingsSheetView: View {
                     Text("集中查看各 Bot 当前使用的电脑（这台 Mac / 云端桌面 / 私有桌面 / 浏览器），管理运行中的云端桌面并一键休眠。")
                 }
 
-                Section("外观主题") {
-                    Picker("主题", selection: $bindableStore.appearance) {
-                        ForEach(AppAppearance.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
-                    }
-                    .pickerStyle(.inline)
+                Section {
+                    GlissePlaygroundCard()
+                    GlisseSegmentedControl(
+                        items: AppAppearance.allCases,
+                        selection: $bindableStore.appearance,
+                        title: { item in
+                            switch item {
+                            case .system: return "自动"
+                            case .daylight: return "浅色"
+                            case .midnight: return "午夜"
+                            }
+                        },
+                        horizontalPadding: 8,
+                        verticalPadding: 7
+                    )
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("液态玻璃与外观主题")
+                } footer: {
+                    Text("全应用按钮、悬浮栏、分段透镜与开关均已搭载 Glisse 风格液态玻璃折射与果冻弹簧物理效果，可在上方卡片按住拖动透镜实时体验。")
                 }
 
                 Section {

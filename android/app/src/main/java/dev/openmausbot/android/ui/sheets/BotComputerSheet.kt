@@ -123,6 +123,9 @@ import dev.openmausbot.android.core.models.ManagedVpsPayload
 import dev.openmausbot.android.core.models.WireBot
 import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.ui.components.BotMascotAvatar
+import dev.openmausbot.android.ui.components.GlisseLiquidSwitch
+import dev.openmausbot.android.ui.components.GlisseSegmentedControl
+import dev.openmausbot.android.ui.theme.GlisseGlassVariant
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
 import dev.openmausbot.android.ui.theme.grokLiquidInteractive
@@ -845,7 +848,7 @@ fun BotComputerSheet(
                                 }
                             }
                         }
-                        .grokFloatingGlass(CircleShape),
+                        .grokFloatingGlass(CircleShape, variant = GlisseGlassVariant.CLEAR),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -856,65 +859,32 @@ fun BotComputerSheet(
                     )
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.size(8.dp))
 
-                Row(
-                    modifier = Modifier
-                        .grokFloatingGlass(CircleShape)
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    for (tab in ComputerSheetTab.entries) {
-                        val active = activeTab == tab
-                        Row(
-                            modifier = Modifier
-                                .grokLiquidInteractive(freeDrag = true, pressScale = 1.06f, maxStretch = 0.22f, maxShiftDp = 6f) {
-                                    activeTab = tab
-                                }
-                                .then(
-                                    if (active) {
-                                        Modifier.shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                                    } else Modifier
-                                )
-                                .clip(CircleShape)
-                                .background(if (active) c.appBackground else Color.Transparent)
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = tab.title,
-                                fontSize = 13.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) c.primaryInk else c.secondaryInk,
-                                maxLines = 1,
-                            )
-                            if (tab == ComputerSheetTab.SCREEN && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady || hostScreenConnected)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.5.dp)
-                                        .clip(CircleShape)
-                                        .background(c.success),
-                                )
-                            } else if (tab == ComputerSheetTab.BROWSER && (browserBitmap != null || browserControlling)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.5.dp)
-                                        .clip(CircleShape)
-                                        .background(if (browserControlling) c.accent else c.success),
-                                )
-                            }
+                GlisseSegmentedControl(
+                    items = ComputerSheetTab.entries,
+                    selected = activeTab,
+                    onSelect = { activeTab = it },
+                    labelOf = { it.title },
+                    dotColorOf = { tab ->
+                        when {
+                            tab == ComputerSheetTab.SCREEN && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady || hostScreenConnected) -> c.success
+                            tab == ComputerSheetTab.BROWSER && (browserBitmap != null || browserControlling) -> if (browserControlling) c.accent else c.success
+                            else -> null
                         }
-                    }
-                }
+                    },
+                    horizontalPadding = 6.dp,
+                    verticalPadding = 6.5.dp,
+                    modifier = Modifier.weight(1f),
+                )
 
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.size(8.dp))
 
                 Box(
                     modifier = Modifier
                         .size(34.dp)
                         .grokLiquidInteractive(freeDrag = true, onClick = onDismiss)
-                        .grokFloatingGlass(CircleShape),
+                        .grokFloatingGlass(CircleShape, variant = GlisseGlassVariant.CLEAR),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1408,11 +1378,10 @@ fun BotComputerSheet(
                                         color = c.secondaryInk,
                                     )
                                 }
-                                Switch(
+                                GlisseLiquidSwitch(
                                     checked = bot.browser != false,
                                     enabled = actionBusyLabel == null,
                                     onCheckedChange = { next -> scope.launch { toggleBrowser(next) } },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.accent),
                                 )
                             }
                         } else {

@@ -119,6 +119,7 @@ import dev.openmausbot.android.ui.components.MarkdownContent
 import dev.openmausbot.android.ui.components.RoomAvatar
 import dev.openmausbot.android.ui.sheets.ComputerSheetTab
 import dev.openmausbot.android.ui.sheets.FullscreenBitmapDialog
+import dev.openmausbot.android.ui.theme.GlisseGlassVariant
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
 import dev.openmausbot.android.ui.theme.grokLiquidInteractive
@@ -851,7 +852,7 @@ fun ChatConversationScreen(
                             .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f) {
                                 jumpToBottom(animated = true)
                             }
-                            .grokFloatingGlass(CircleShape, elevation = 8.dp)
+                            .grokFloatingGlass(CircleShape, elevation = 8.dp, variant = GlisseGlassVariant.CLEAR)
                             .padding(horizontal = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -876,7 +877,7 @@ fun ChatConversationScreen(
                             .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f) {
                                 jumpToBottom(animated = true)
                             }
-                            .grokFloatingGlass(CircleShape, elevation = 8.dp),
+                            .grokFloatingGlass(CircleShape, elevation = 8.dp, variant = GlisseGlassVariant.CLEAR),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -1109,7 +1110,7 @@ fun ChatConversationScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .heightIn(min = 50.dp)
-                    .grokFloatingGlass(RoundedCornerShape(25.dp), elevation = 10.dp)
+                    .grokFloatingGlass(RoundedCornerShape(25.dp), elevation = 12.dp, variant = GlisseGlassVariant.REGULAR)
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1318,7 +1319,7 @@ private fun TopFloatingChatHeader(
                     modifier = Modifier
                         .height(44.dp)
                         .grokLiquidInteractive(freeDrag = true, pressScale = 1.08f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onBack)
-                        .grokFloatingGlass(CircleShape)
+                        .grokFloatingGlass(CircleShape, variant = GlisseGlassVariant.CLEAR)
                         .padding(start = 13.dp, end = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1351,7 +1352,7 @@ private fun TopFloatingChatHeader(
                     modifier = Modifier
                         .size(44.dp)
                         .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onBack)
-                        .grokFloatingGlass(CircleShape),
+                        .grokFloatingGlass(CircleShape, variant = GlisseGlassVariant.CLEAR),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1457,7 +1458,7 @@ private fun TopFloatingChatHeader(
                 modifier = Modifier
                     .size(44.dp)
                     .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onComputerTap)
-                    .grokFloatingGlass(CircleShape),
+                    .grokFloatingGlass(CircleShape, variant = GlisseGlassVariant.CLEAR),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1471,7 +1472,7 @@ private fun TopFloatingChatHeader(
                 modifier = Modifier
                     .size(44.dp)
                     .grokLiquidInteractive(freeDrag = true, pressScale = 1.09f, maxStretch = 0.30f, maxShiftDp = 11f, onClick = onTrailingTap)
-                    .grokFloatingGlass(CircleShape),
+                    .grokFloatingGlass(CircleShape, variant = GlisseGlassVariant.CLEAR),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

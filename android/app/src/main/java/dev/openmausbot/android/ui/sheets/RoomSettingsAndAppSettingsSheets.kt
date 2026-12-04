@@ -59,6 +59,8 @@ import dev.openmausbot.android.state.AppAppearance
 import dev.openmausbot.android.state.AppStore
 import dev.openmausbot.android.state.ConnectionState
 import dev.openmausbot.android.ui.components.BotMascotAvatar
+import dev.openmausbot.android.ui.components.GlissePlaygroundCard
+import dev.openmausbot.android.ui.components.GlisseSegmentedControl
 import dev.openmausbot.android.ui.components.RoomAvatar
 import dev.openmausbot.android.ui.theme.LocalGrokColors
 import dev.openmausbot.android.ui.theme.grokFloatingGlass
@@ -614,25 +616,25 @@ fun AppSettingsSheet(
                 }
             }
 
-            // 外观切换
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("外观主题", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.secondaryInk)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (mode in AppAppearance.entries) {
-                        val sel = store.appearance == mode
-                        Text(
-                            text = mode.label,
-                            fontSize = 13.sp,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (sel) Color.White else c.primaryInk,
-                            modifier = Modifier
-                                .grokLiquidInteractive(freeDrag = false) { store.updateAppearance(mode) }
-                                .clip(CircleShape)
-                                .background(if (sel) c.accent else c.cardSurface)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
+            // 液态玻璃实景把玩卡片 + 外观主题分段透镜
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("液态玻璃与外观主题", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = c.secondaryInk)
+                GlissePlaygroundCard()
+                GlisseSegmentedControl(
+                    items = AppAppearance.entries,
+                    selected = store.appearance,
+                    onSelect = { store.updateAppearance(it) },
+                    labelOf = { mode ->
+                        when (mode) {
+                            AppAppearance.SYSTEM -> "自动"
+                            AppAppearance.DAYLIGHT -> "浅色"
+                            AppAppearance.MIDNIGHT -> "午夜"
+                        }
+                    },
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 7.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             if (!statusTip.isNullOrEmpty()) {

@@ -1,7 +1,6 @@
 package dev.openmausbot.android.ui.theme
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -19,6 +18,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,22 +78,23 @@ fun Modifier.grokLiquidInteractive(
     fun springBack() {
         pressed = false
         scope.launch {
+            // 对齐 Glisse 触摸果冻回弹解析弹簧 [stiffness=250, damping=11.8 -> dampingRatio≈0.373]
             launch {
                 pressAnim.animateTo(
                     0f,
-                    animationSpec = spring(dampingRatio = 0.46f, stiffness = 420f),
+                    animationSpec = spring(dampingRatio = 0.373f, stiffness = 250f),
                 )
             }
             launch {
                 dragXAnim.animateTo(
                     0f,
-                    animationSpec = spring(dampingRatio = 0.44f, stiffness = 380f),
+                    animationSpec = spring(dampingRatio = 0.373f, stiffness = 250f),
                 )
             }
             launch {
                 dragYAnim.animateTo(
                     0f,
-                    animationSpec = spring(dampingRatio = 0.44f, stiffness = 380f),
+                    animationSpec = spring(dampingRatio = 0.373f, stiffness = 250f),
                 )
             }
         }
@@ -134,22 +135,38 @@ fun Modifier.grokLiquidInteractive(
             }) {
                 this@drawWithContent.drawContent()
 
-                // 指尖镜面折射高光光斑（带圆角裁切，避免在圆形/胶囊按钮四角溢出方形光晕）
+                // Glisse 按压态指尖焦散高光 + 45° 双光源 RGB 棱镜色散亮边
                 if (p > 0.04f) {
+                    val liftFactor = p.coerceIn(0f, 1f)
                     val lightCenter = Offset(
                         x = (touchX * size.width).coerceIn(0f, size.width),
                         y = (touchY * size.height).coerceIn(0f, size.height),
                     )
                     val radius = maxOf(size.width, size.height) * 0.78f
-                    val alpha = (if (c.isDark) 0.22f else 0.40f) * p.coerceIn(0f, 1f)
-                    val corner = minOf(size.width, size.height) * 0.46f
+                    val alpha = (if (c.isDark) 0.26f else 0.44f) * liftFactor
+                    val corner = minOf(size.width, size.height) * 0.48f
+                    val cr = CornerRadius(corner, corner)
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             colors = listOf(Color.White.copy(alpha = alpha), Color.Transparent),
                             center = lightCenter,
                             radius = radius.coerceAtLeast(1f),
                         ),
-                        cornerRadius = CornerRadius(corner, corner),
+                        cornerRadius = cr,
+                    )
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.72f * liftFactor),
+                                Color(0xFF7DD3FC).copy(alpha = 0.34f * liftFactor),
+                                Color(0xFFFDA4AF).copy(alpha = 0.30f * liftFactor),
+                                Color.White.copy(alpha = 0.48f * liftFactor),
+                            ),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height),
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = 2.4f),
                     )
                 }
             }
@@ -168,9 +185,10 @@ fun Modifier.grokLiquidInteractive(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
                 scope.launch {
+                    // 对齐 Glisse 触摸按压解析弹簧 [stiffness=515, damping=27.3 -> dampingRatio≈0.601]
                     pressAnim.animateTo(
                         1f,
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 700f),
+                        animationSpec = spring(dampingRatio = 0.601f, stiffness = 515f),
                     )
                 }
 

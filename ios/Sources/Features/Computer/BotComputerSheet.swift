@@ -269,47 +269,31 @@ struct BotComputerSheet: View {
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .frame(width: 34, height: 34)
-                    .grokFloatingGlass(cornerRadius: 17)
+                    .grokFloatingGlass(cornerRadius: 17, variant: .clear)
             }
             .accessibilityLabel("刷新")
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
-            HStack(spacing: 3) {
-                ForEach(ComputerSheetTab.allCases) { tab in
-                    let active = activeTab == tab
-                    GrokLiquidButton(pressScale: 1.06, maxStretch: 0.24, maxShift: 7, highlightCornerRadius: 999) {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                            activeTab = tab
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(tab.title)
-                                .font(.system(size: 13, weight: active ? .semibold : .medium))
-                                .lineLimit(1)
-                            if tab == .screen && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady || hostScreenConnected) {
-                                Circle()
-                                    .fill(Color.green)
-                                    .frame(width: 5.5, height: 5.5)
-                            } else if tab == .browser && (browserImage != nil || browserControlling) {
-                                Circle()
-                                    .fill(browserControlling ? GrokTheme.accent : Color.green)
-                                    .frame(width: 5.5, height: 5.5)
-                            }
-                        }
-                        .foregroundStyle(active ? GrokTheme.primaryInk(scheme) : GrokTheme.secondaryInk(scheme))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6.5)
-                        .background(active ? GrokTheme.appBackground(scheme) : Color.clear)
-                        .clipShape(Capsule())
-                        .shadow(color: active ? Color.black.opacity(scheme == .dark ? 0.28 : 0.08) : .clear, radius: 4, y: 1)
+            GlisseSegmentedControl(
+                items: ComputerSheetTab.allCases,
+                selection: $activeTab,
+                title: { $0.title },
+                dotColor: { tab in
+                    if tab == .screen && (bot?.isWorking == true || isControlHeld || isCloudReady || isVmReady || hostScreenConnected) {
+                        return Color.green
                     }
-                }
-            }
-            .padding(3)
-            .grokFloatingGlass(cornerRadius: 999)
+                    if tab == .browser && (browserImage != nil || browserControlling) {
+                        return browserControlling ? GrokTheme.accent : Color.green
+                    }
+                    return nil
+                },
+                horizontalPadding: 8,
+                verticalPadding: 6.5
+            )
+            .frame(maxWidth: 236)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
             GrokLiquidButton(pressScale: 1.09, maxStretch: 0.30, maxShift: 9) {
                 dismiss()
@@ -318,7 +302,7 @@ struct BotComputerSheet: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
                     .frame(width: 34, height: 34)
-                    .grokFloatingGlass(cornerRadius: 17)
+                    .grokFloatingGlass(cornerRadius: 17, variant: .clear)
             }
             .accessibilityLabel("关闭")
         }
@@ -1627,8 +1611,7 @@ struct BotComputerSheet: View {
                     .foregroundStyle(GrokTheme.secondaryInk(scheme))
             }
             Spacer()
-            Toggle(
-                "",
+            GlisseLiquidSwitch(
                 isOn: Binding(
                     get: { bot.browser != false },
                     set: { next in
@@ -1636,7 +1619,6 @@ struct BotComputerSheet: View {
                     }
                 )
             )
-            .labelsHidden()
             .disabled(actionBusyLabel != nil)
         }
         .padding(.horizontal, 14)

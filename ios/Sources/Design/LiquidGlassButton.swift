@@ -99,19 +99,15 @@ struct GrokLiquidButton<Label: View>: View {
         label()
             .overlay {
                 if morph.isPressed {
-                    RoundedRectangle(cornerRadius: highlightCornerRadius, style: .continuous)
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color.white.opacity(scheme == .dark ? 0.24 : 0.46),
-                                    Color.white.opacity(0.0),
-                                ],
-                                center: morph.touchUnit,
-                                startRadius: 2,
-                                endRadius: max(viewSize.width, viewSize.height) * 0.78
-                            )
-                        )
-                        .allowsHitTesting(false)
+                    let shape = RoundedRectangle(cornerRadius: highlightCornerRadius, style: .continuous)
+                    GlisseOpticalRimOverlay(
+                        shape: shape,
+                        cornerRadius: highlightCornerRadius,
+                        rimShine: scheme == .dark ? 0.48 : 0.66,
+                        dispersion: 1.35,
+                        lift: 1.0,
+                        touchUnit: morph.touchUnit
+                    )
                 }
             }
             .background(
@@ -136,7 +132,8 @@ struct GrokLiquidButton<Label: View>: View {
                         let h = max(viewSize.height, 1)
                         let ux = min(max(value.location.x / w, 0), 1)
                         let uy = min(max(value.location.y / h, 0), 1)
-                        withAnimation(.interactiveSpring(response: 0.17, dampingFraction: 0.72)) {
+                        // 对齐 Glisse 触摸按压解析弹簧 [stiffness=515, damping=27.3]
+                        withAnimation(.interpolatingSpring(stiffness: 515, damping: 27.3)) {
                             morph = LiquidMorphState(
                                 isPressed: true,
                                 translation: value.translation,
@@ -148,7 +145,8 @@ struct GrokLiquidButton<Label: View>: View {
                         let dist = hypot(value.translation.width, value.translation.height)
                         let shouldTrigger = isEnabled && dist < 82
                         didHaptic = false
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.50, blendDuration: 0.06)) {
+                        // 对齐 Glisse 触摸果冻回弹解析弹簧 [stiffness=250, damping=11.8]
+                        withAnimation(.interpolatingSpring(stiffness: 250, damping: 11.8)) {
                             morph = .rest
                         }
                         if shouldTrigger {
@@ -212,19 +210,15 @@ struct GrokLiquidPressStyle: ButtonStyle {
             configuration.label
                 .overlay {
                     if pressed {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        Color.white.opacity(scheme == .dark ? 0.20 : 0.36),
-                                        Color.white.opacity(0.0),
-                                    ],
-                                    center: touchUnit,
-                                    startRadius: 2,
-                                    endRadius: max(viewSize.width, viewSize.height) * 0.78
-                                )
-                            )
-                            .allowsHitTesting(false)
+                        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        GlisseOpticalRimOverlay(
+                            shape: shape,
+                            cornerRadius: cornerRadius,
+                            rimShine: scheme == .dark ? 0.38 : 0.54,
+                            dispersion: 1.10,
+                            lift: 0.9,
+                            touchUnit: touchUnit
+                        )
                     }
                 }
                 .background {
@@ -244,11 +238,11 @@ struct GrokLiquidPressStyle: ButtonStyle {
                 .projectionEffect(ProjectionTransform(transform))
                 .animation(
                     pressed
-                        ? .interactiveSpring(response: 0.16, dampingFraction: 0.74)
-                        : .spring(response: 0.36, dampingFraction: 0.52, blendDuration: 0.06),
+                        ? .interpolatingSpring(stiffness: 515, damping: 27.3)
+                        : .interpolatingSpring(stiffness: 250, damping: 11.8),
                     value: pressed
                 )
-                .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.74), value: dragTranslation)
+                .animation(.interpolatingSpring(stiffness: 515, damping: 27.3), value: dragTranslation)
                 .onChange(of: pressed) { _, isNowPressed in
                     if isNowPressed {
                         if haptics { Haptics.soft() }
@@ -319,19 +313,15 @@ struct GrokLiquidTouchModifier: ViewModifier {
         content
             .overlay {
                 if morph.isPressed {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color.white.opacity(scheme == .dark ? 0.24 : 0.44),
-                                    Color.white.opacity(0.0),
-                                ],
-                                center: morph.touchUnit,
-                                startRadius: 2,
-                                endRadius: max(viewSize.width, viewSize.height) * 0.78
-                            )
-                        )
-                        .allowsHitTesting(false)
+                    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    GlisseOpticalRimOverlay(
+                        shape: shape,
+                        cornerRadius: cornerRadius,
+                        rimShine: scheme == .dark ? 0.46 : 0.64,
+                        dispersion: 1.30,
+                        lift: 1.0,
+                        touchUnit: morph.touchUnit
+                    )
                 }
             }
             .background(
@@ -351,7 +341,7 @@ struct GrokLiquidTouchModifier: ViewModifier {
                         }
                         let w = max(viewSize.width, 1)
                         let h = max(viewSize.height, 1)
-                        withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.72)) {
+                        withAnimation(.interpolatingSpring(stiffness: 515, damping: 27.3)) {
                             morph = LiquidMorphState(
                                 isPressed: true,
                                 translation: value.translation,
@@ -364,7 +354,7 @@ struct GrokLiquidTouchModifier: ViewModifier {
                     }
                     .onEnded { _ in
                         didHaptic = false
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.50, blendDuration: 0.06)) {
+                        withAnimation(.interpolatingSpring(stiffness: 250, damping: 11.8)) {
                             morph = .rest
                         }
                     }

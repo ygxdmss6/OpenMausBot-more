@@ -112,33 +112,56 @@ object GrokPalette {
 fun Modifier.grokFloatingGlass(
     shape: Shape,
     elevation: Dp = 8.dp,
+    variant: GlisseGlassVariant = GlisseGlassVariant.STANDARD,
 ): Modifier {
     val c = LocalGrokColors.current
+    val rimShine = when (variant) {
+        GlisseGlassVariant.CLEAR -> if (c.isDark) 0.44f else 0.64f
+        GlisseGlassVariant.STANDARD -> if (c.isDark) 0.36f else 0.56f
+        GlisseGlassVariant.REGULAR -> if (c.isDark) 0.28f else 0.48f
+    }
+    val dispersion = when (variant) {
+        GlisseGlassVariant.CLEAR -> 1.15f
+        GlisseGlassVariant.STANDARD -> 0.90f
+        GlisseGlassVariant.REGULAR -> 0.65f
+    }
+    val topBg = when (variant) {
+        GlisseGlassVariant.CLEAR -> if (c.isDark) Color(0x452A2E3B) else Color(0x66FFFFFF)
+        GlisseGlassVariant.STANDARD -> if (c.isDark) Color(0xC2242731) else Color(0xD8FFFFFF)
+        GlisseGlassVariant.REGULAR -> if (c.isDark) Color(0xDC22252F) else Color(0xEAFFFFFF)
+    }
+    val bottomBg = when (variant) {
+        GlisseGlassVariant.CLEAR -> if (c.isDark) Color(0x2E1A1D26) else Color(0x44FFFFFF)
+        GlisseGlassVariant.STANDARD -> if (c.isDark) Color(0xB4191C24) else Color(0xC4F7F9FC)
+        GlisseGlassVariant.REGULAR -> if (c.isDark) Color(0xD0171A22) else Color(0xDCF2F4F8)
+    }
     return this
         .shadow(
             elevation = elevation,
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.14f),
-            spotColor = Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.14f),
+            ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.50f else 0.16f),
+            spotColor = Color.Black.copy(alpha = if (c.isDark) 0.50f else 0.16f),
         )
         .clip(shape)
         .background(
-            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                colors = listOf(
-                    if (c.isDark) Color(0xF0222631) else Color(0xF8FFFFFF),
-                    c.glassSurface,
-                )
+            brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                colors = listOf(topBg, bottomBg),
             ),
             shape = shape,
         )
+        .glisseOpticalRimOverlay(
+            rimShine = rimShine,
+            dispersion = dispersion,
+            lift = 0f,
+        )
         .border(
-            width = 0.8.dp,
-            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+            width = 0.75.dp,
+            brush = androidx.compose.ui.graphics.Brush.linearGradient(
                 colors = listOf(
-                    if (c.isDark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.92f),
+                    if (c.isDark) Color.White.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.92f),
                     c.glassBorder,
-                    Color.Black.copy(alpha = if (c.isDark) 0.26f else 0.08f),
-                )
+                    if (c.isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.44f),
+                ),
             ),
             shape = shape,
         )

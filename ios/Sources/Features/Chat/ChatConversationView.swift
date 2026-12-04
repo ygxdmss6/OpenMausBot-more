@@ -761,13 +761,13 @@ struct ChatConversationView: View {
                 .padding(.leading, 12)
                 .padding(.trailing, 10)
                 .frame(height: 44)
-                .grokFloatingGlass(in: Capsule(), shadowRadius: 10, shadowY: 3)
+                .grokFloatingGlass(in: Capsule(), variant: .clear, shadowRadius: 10, shadowY: 3)
             } else {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17.5, weight: .semibold))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
                     .frame(width: 44, height: 44)
-                    .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+                    .grokFloatingGlass(in: Circle(), variant: .clear, shadowRadius: 10, shadowY: 3)
             }
         }
         .accessibilityLabel("返回")
@@ -846,7 +846,7 @@ struct ChatConversationView: View {
                 .font(.system(size: 15.5, weight: .semibold))
                 .foregroundStyle(GrokTheme.primaryInk(scheme))
                 .frame(width: 40, height: 40)
-                .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+                .grokFloatingGlass(in: Circle(), variant: .clear, shadowRadius: 10, shadowY: 3)
         }
         .accessibilityLabel(group != nil ? "云电脑与工作位置总览" : "Bot 屏幕与工作位置")
     }
@@ -863,7 +863,7 @@ struct ChatConversationView: View {
                 .font(.system(size: 16.5, weight: .semibold))
                 .foregroundStyle(GrokTheme.primaryInk(scheme))
                 .frame(width: 40, height: 40)
-                .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+                .grokFloatingGlass(in: Circle(), variant: .clear, shadowRadius: 10, shadowY: 3)
         }
         .accessibilityLabel(group != nil ? "群聊设置" : "切换模型与速度")
     }
@@ -1017,13 +1017,13 @@ struct ChatConversationView: View {
                 }
                 .padding(.horizontal, 13)
                 .frame(height: 36)
-                .grokFloatingGlass(in: Capsule(), shadowRadius: 10, shadowY: 3)
+                .grokFloatingGlass(in: Capsule(), variant: .clear, shadowRadius: 10, shadowY: 3)
             } else {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(GrokTheme.primaryInk(scheme))
                     .frame(width: 38, height: 38)
-                    .grokFloatingGlass(in: Circle(), shadowRadius: 10, shadowY: 3)
+                    .grokFloatingGlass(in: Circle(), variant: .clear, shadowRadius: 10, shadowY: 3)
             }
         }
         .accessibilityLabel("回到底部")
@@ -1378,8 +1378,10 @@ struct ChatConversationView: View {
             .frame(minHeight: 50)
             .grokFloatingGlass(
                 in: RoundedRectangle(cornerRadius: 25, style: .continuous),
-                shadowRadius: 12,
-                shadowY: 4
+                variant: .regular,
+                cornerRadiusHint: 25,
+                shadowRadius: 14,
+                shadowY: 5
             )
             .padding(.horizontal, 16)
         }
